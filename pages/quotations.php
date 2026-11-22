@@ -5,7 +5,7 @@ $rows = $pdo->query('SELECT q.*, c.customer_name FROM quotations q JOIN customer
 ?>
 <div class="page-actions">
   <p class="muted">Create and manage customer quotations.</p>
-  <a class="btn primary" href="index.php?page=quote_new">＋ New quotation</a>
+  <a class="btn primary" href="index.php?page=quote_new"><?= icon('plus') ?>New quotation</a>
 </div>
 <section class="panel">
   <div class="table-wrap"><table>
@@ -17,9 +17,9 @@ $rows = $pdo->query('SELECT q.*, c.customer_name FROM quotations q JOIN customer
         <td><?= e($r['customer_name']) ?></td>
         <td><?= e($r['issue_date']) ?></td>
         <td><?= money($r['total']) ?></td>
-        <td><span class="badge <?= badge_class($r['status']) ?>"><?= e($r['status']) ?></span></td>
+        <td><?= status_badge($r['status']) ?></td>
         <td class="actions">
-          <a href="index.php?page=print&amp;type=quotation&amp;id=<?= (int)$r['quotation_id'] ?>" target="_blank" rel="noopener">View / PDF</a>
+          <a href="index.php?page=print&amp;type=quotation&amp;id=<?= (int)$r['quotation_id'] ?>" target="_blank" rel="noopener"><?= icon('printer') ?> View / PDF</a>
           <?php if ($r['status'] !== 'Converted'): ?>
             <form method="post" class="inline-form">
               <?= csrf_field() ?>

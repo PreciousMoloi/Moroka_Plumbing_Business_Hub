@@ -14,7 +14,7 @@ $lastRestore = $statusLine('restore_test');
 ?>
 <div class="two-col">
   <section class="panel">
-    <h3>Automatic backups</h3>
+    <h3><?= icon('database') ?>Automatic backups</h3>
     <p class="muted">A full backup (database and proof-of-payment files) is made automatically every
       <?= (int)$config['backup_interval_hours'] ?> hours, and the newest <?= (int)$config['backup_keep'] ?> are kept.
       After each backup it is restored into a separate test database and checked table by table.</p>
@@ -24,13 +24,13 @@ $lastRestore = $statusLine('restore_test');
       <div class="alert warning">Restore testing is switched off. Create a second empty database and add it as <code>restore_test</code> in config.php.</div>
     <?php endif; ?>
     <div class="button-row">
-      <form method="post"><?= csrf_field() ?><input type="hidden" name="action" value="backup_create"><button class="btn primary">Back up now</button></form>
-      <form method="post"><?= csrf_field() ?><input type="hidden" name="action" value="restore_test"><button class="btn secondary">Test restore of newest backup</button></form>
+      <form method="post"><?= csrf_field() ?><input type="hidden" name="action" value="backup_create"><button class="btn primary"><?= icon('download') ?>Back up now</button></form>
+      <form method="post"><?= csrf_field() ?><input type="hidden" name="action" value="restore_test"><button class="btn secondary"><?= icon('refresh') ?>Test restore of newest backup</button></form>
     </div>
   </section>
 
   <section class="panel">
-    <h3>Saved backups</h3>
+    <h3><?= icon('archive') ?>Saved backups</h3>
     <?php if (!$backups): ?>
       <div class="empty">No backups yet.</div>
     <?php else: ?>
@@ -38,7 +38,7 @@ $lastRestore = $statusLine('restore_test');
       <?php foreach ($backups as $b): ?>
         <div class="list-row">
           <div><b><?= e($b['name']) ?></b><small><?= e(date('d M Y H:i', $b['time'])) ?> · <?= number_format($b['size'] / 1024, 1) ?> KB</small></div>
-          <a class="btn secondary small" href="index.php?page=backup_download&amp;file=<?= e(rawurlencode($b['name'])) ?>">⇩ Download</a>
+          <a class="btn secondary small" href="index.php?page=backup_download&amp;file=<?= e(rawurlencode($b['name'])) ?>"><?= icon('download') ?>Download</a>
         </div>
       <?php endforeach; ?>
       </div>

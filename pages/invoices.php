@@ -5,7 +5,7 @@ $rows = $pdo->query('SELECT i.*, c.customer_name FROM invoices i JOIN customers 
 ?>
 <div class="page-actions">
   <p class="muted">Track issued invoices, payments and balances. Unpaid invoices past their due date are marked Overdue automatically.</p>
-  <a class="btn primary" href="index.php?page=invoice_new">＋ New invoice</a>
+  <a class="btn primary" href="index.php?page=invoice_new"><?= icon('plus') ?>New invoice</a>
 </div>
 <section class="panel">
   <div class="table-wrap"><table>
@@ -19,8 +19,8 @@ $rows = $pdo->query('SELECT i.*, c.customer_name FROM invoices i JOIN customers 
         <td><?= e($r['due_date'] ?: 'Upon receipt') ?></td>
         <td><?= money($r['total']) ?></td>
         <td><b><?= money($r['balance_due']) ?></b></td>
-        <td><span class="badge <?= badge_class($r['status']) ?>" data-invoice="<?= e($r['invoice_number']) ?>"><?= e($r['status']) ?></span></td>
-        <td class="actions"><a href="index.php?page=print&amp;type=invoice&amp;id=<?= (int)$r['invoice_id'] ?>" target="_blank" rel="noopener">View / PDF</a></td>
+        <td><span data-invoice="<?= e($r['invoice_number']) ?>"><?= status_badge($r['status']) ?></span></td>
+        <td class="actions"><a href="index.php?page=print&amp;type=invoice&amp;id=<?= (int)$r['invoice_id'] ?>" target="_blank" rel="noopener"><?= icon('printer') ?> View / PDF</a></td>
       </tr>
     <?php endforeach; ?>
     </tbody>

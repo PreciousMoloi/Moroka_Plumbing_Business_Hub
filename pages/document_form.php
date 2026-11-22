@@ -23,9 +23,9 @@ if (!$lines) {
 }
 ?>
 <section class="panel form-panel">
-  <h3><?= $isQ ? 'Quotation details' : 'Invoice details' ?></h3>
+  <h3><?= icon($isQ ? 'file-text' : 'receipt') ?><?= $isQ ? 'Quotation details' : 'Invoice details' ?></h3>
   <?php if (!$customers): ?>
-    <div class="alert warning">Add a customer before creating a document. <a href="index.php?page=customer_new">Add customer →</a></div>
+    <div class="alert warning">Add a customer before creating a document. <a href="index.php?page=customer_new">Add customer</a></div>
   <?php else: ?>
   <form method="post" id="document-form">
     <?= csrf_field() ?>
@@ -54,14 +54,14 @@ if (!$lines) {
         <label>Payment due date (empty = upon receipt)<input type="date" name="due_date" value="<?= e(old('due_date')) ?>"></label>
       <?php endif; ?>
     </div>
-    <div class="items-head"><h3>Line items</h3><button type="button" class="btn secondary small" id="add-item">＋ Add line</button></div>
+    <div class="items-head"><h3>Line items</h3><button type="button" class="btn secondary small" id="add-item"><?= icon('plus') ?>Add line</button></div>
     <div id="line-items">
       <?php foreach ($lines as [$ld, $lq, $lp]): ?>
       <div class="line-item">
         <label>Description<input name="item_description[]" value="<?= e($ld) ?>" required maxlength="255"></label>
         <label>Qty<input type="number" name="item_qty[]" value="<?= e($lq) ?>" min="0.01" max="100000" step="0.01" required></label>
         <label>Unit price (R)<input type="number" name="item_price[]" value="<?= e($lp) ?>" min="0" max="10000000" step="0.01" required></label>
-        <button type="button" class="remove-line" aria-label="Remove line">×</button>
+        <button type="button" class="remove-line" aria-label="Remove line"><?= icon('x') ?></button>
       </div>
       <?php endforeach; ?>
     </div>
@@ -69,7 +69,7 @@ if (!$lines) {
     <label>Notes<textarea name="notes" rows="2" maxlength="1000"><?= e(old('notes')) ?></textarea></label>
     <div class="form-actions">
       <a class="btn secondary" href="index.php?page=<?= $isQ ? 'quotations' : 'invoices' ?>">Cancel</a>
-      <button class="btn primary">Generate <?= $isQ ? 'quotation' : 'invoice' ?></button>
+      <button class="btn primary"><?= icon('check') ?>Generate <?= $isQ ? 'quotation' : 'invoice' ?></button>
     </div>
   </form>
   <?php endif; ?>

@@ -24,6 +24,7 @@ function app_config(array $c): array
         'backup_password' => '',
         'cron_key' => '',
         'restore_test' => [],
+        'staff_email_domain' => 'moroka.co.za',
     ];
     $c = array_merge($defaults, $c);
     $c['backup_keep'] = max(1, (int)$c['backup_keep']);
@@ -67,6 +68,24 @@ function money(mixed $v): string
 function redirect(string $url): never
 {
     header('Location: ' . $url);
+    exit;
+}
+
+/** True for background requests from the chat (fetch with Accept: application/json). */
+function wants_json(): bool
+{
+    return str_contains((string)($_SERVER['HTTP_ACCEPT'] ?? ''), 'application/json')
+        && ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'fetch';
+}
+
+function json_out(array $data, int $status = 200): never
+{
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
+    http_response_code($status);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP);
     exit;
 }
 

@@ -9,13 +9,49 @@ defined('APP_ROOT') || exit;
  */
 
 const JOB_STATUSES = ['Pending', 'In Progress', 'Completed', 'Cancelled'];
-const JOB_SOURCES = ['Phone call', 'WhatsApp', 'Other'];
+const PLUMBER_JOB_STATUSES = ['Pending', 'In Progress', 'Completed'];
+const JOB_SOURCES = ['Phone call', 'WhatsApp', 'Customer portal', 'Other'];
 const PAYMENT_METHODS = ['EFT', 'Cash', 'Card', 'Other'];
 const QUOTE_STATUSES = ['Sent', 'Accepted', 'Rejected', 'Expired'];
 const MAX_LINE_ITEMS = 50;
 
+// Who may run each action. Anything not listed is refused.
+const ACTION_ROLES = [
+    'customer_save' => OFFICE_ROLES,
+    'job_save' => OFFICE_ROLES,
+    'job_status' => STAFF_ROLES,
+    'document_create' => OFFICE_ROLES,
+    'quote_status' => OFFICE_ROLES,
+    'convert_quote' => OFFICE_ROLES,
+    'payment_save' => OFFICE_ROLES,
+    'payment_proof' => OFFICE_ROLES,
+    'submission_review' => OFFICE_ROLES,
+    'portal_invite' => OFFICE_ROLES,
+    'portal_toggle' => OFFICE_ROLES,
+    'message_send' => ALL_ROLES,
+    'account_password' => ALL_ROLES,
+    'profile_save' => ['customer'],
+    'request_create' => ['customer'],
+    'submission_create' => ['customer'],
+    'recovery_regenerate' => ['owner'],
+    'settings_save' => ['owner'],
+    'user_save' => ['owner'],
+    'user_toggle' => ['owner'],
+    'reset_link' => ['owner'],
+    'backup_create' => ['owner'],
+    'restore_test' => ['owner'],
+];
+
 $action = post_str('action');
-$storedProof = null; // a newly uploaded file, deleted again if saving fails
+$storedProof = null; // a newly uploaded or copied file, deleted again if saving fails
+
+if (isset(ACTION_ROLES[$action]) && !has_role(ACTION_ROLES[$action])) {
+    if (wants_json()) {
+        json_out(['ok' => false, 'error' => 'You do not have access to do that.'], 403);
+    }
+    http_response_code(403);
+    exit('You do not have access to do that.');
+}
 
 try {
     switch ($action) {
@@ -48,6 +84,7 @@ try {
             $id = v_id('job_id', 'job', false);
             $customer = v_id('customer_id', 'customer');
             require_row($pdo, 'SELECT customer_id FROM customers WHERE customer_id = ?', [$customer], 'Choose a valid customer.');
+            $service = post_str('service_type') === '' ? null : v_enum('service_type', 'service', array_keys(SERVICE_TYPES));
             $fields = [
                 $customer,
                 v_text('description', 'Job description', 2000, true, 3),
@@ -55,36 +92,72 @@ try {
                 v_date('scheduled_date', 'Scheduled date'),
                 v_enum('status', 'job status', JOB_STATUSES, 'Pending'),
                 v_enum('source_channel', 'request channel', JOB_SOURCES, 'Other'),
+                $service,
+                v_enum('urgency', 'urgency', URGENCY_LEVELS, 'Normal'),
                 v_text('notes', 'Notes', 1000),
             ];
+            // assign: 'keep' (edit default), 'auto' (new-job default), 'none', or a plumber's user ID
+            $assign = post_str('assign') ?: ($id ? 'keep' : 'auto');
+            if (!in_array($assign, ['keep', 'auto', 'none'], true) && !ctype_digit($assign)) {
+                fail('Choose a valid plumber.');
+            }
+            $pdo->beginTransaction();
             if ($id) {
-                require_row($pdo, 'SELECT job_id FROM jobs WHERE job_id = ?', [$id], 'Job not found.');
+                $old = require_row($pdo, 'SELECT job_id, status, assigned_to FROM jobs WHERE job_id = ?', [$id], 'Job not found.');
                 $pdo->prepare('UPDATE jobs SET customer_id=?, description=?, job_address=?, scheduled_date=?, status=?,
-                        source_channel=?, notes=?, updated_at=CURRENT_TIMESTAMP WHERE job_id=?')
+                        source_channel=?, service_type=?, urgency=?, notes=?, updated_at=CURRENT_TIMESTAMP WHERE job_id=?')
                     ->execute([...$fields, $id]);
+                if ($old['status'] !== $fields[4]) {
+                    post_system_message($pdo, $id, "Status changed to {$fields[4]}.");
+                }
                 log_action($pdo, 'Job updated', 'job', $id, $fields[4]);
-                flash('Job updated.');
+                $message = 'Job updated.';
             } else {
-                $pdo->beginTransaction();
                 $ref = next_ref($pdo, 'jobs', 'job_reference', 'JOB');
                 $pdo->prepare('INSERT INTO jobs(customer_id, description, job_address, scheduled_date, status, source_channel,
-                        notes, created_by, job_reference) VALUES (?,?,?,?,?,?,?,?,?)')
+                        service_type, urgency, notes, created_by, job_reference) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
                     ->execute([...$fields, current_user()['user_id'], $ref]);
-                log_action($pdo, 'Job created', 'job', (int)$pdo->lastInsertId(), $ref);
-                $pdo->commit();
-                flash("Job {$ref} created.");
+                $id = (int)$pdo->lastInsertId();
+                $old = ['assigned_to' => null];
+                log_action($pdo, 'Job created', 'job', $id, $ref);
+                $message = "Job {$ref} created.";
             }
-            redirect('index.php?page=jobs');
+            if ($assign === 'auto') {
+                assign_job($pdo, $id, pick_plumber($pdo));
+            } elseif ($assign === 'none' && $old['assigned_to'] !== null) {
+                assign_job($pdo, $id, null);
+            } elseif (ctype_digit($assign) && (int)$assign !== (int)$old['assigned_to']) {
+                assign_job($pdo, $id, (int)$assign);
+            }
+            $plumber = $pdo->prepare('SELECT u.full_name FROM jobs j JOIN users u ON u.user_id = j.assigned_to WHERE j.job_id = ?');
+            $plumber->execute([$id]);
+            $name = $plumber->fetchColumn();
+            $pdo->commit();
+            flash($message . ($name ? " Assigned to {$name}." : ' No plumber assigned yet.'));
+            redirect('index.php?page=job_view&id=' . $id);
 
         case 'job_status':
             $id = v_id('job_id', 'job');
-            $status = v_enum('status', 'job status', JOB_STATUSES);
-            $job = require_row($pdo, 'SELECT job_reference FROM jobs WHERE job_id = ?', [$id], 'Job not found.');
-            $pdo->prepare('UPDATE jobs SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE job_id = ?')->execute([$status, $id]);
-            log_action($pdo, 'Job status changed', 'job', $id, $status);
+            $job = accessible_job($pdo, $id);
+            if (!$job) {
+                fail('Job not found.');
+            }
+            $status = v_enum('status', 'job status', role() === 'plumber' ? PLUMBER_JOB_STATUSES : JOB_STATUSES);
+            if ($status !== $job['status']) {
+                $pdo->prepare('UPDATE jobs SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE job_id = ?')->execute([$status, $id]);
+                post_system_message($pdo, $id, "Status changed to {$status} by " . current_user()['full_name'] . '.');
+                log_action($pdo, 'Job status changed', 'job', $id, $status);
+            }
             flash("{$job['job_reference']} is now {$status}.");
-            $back = post_str('filter');
-            redirect('index.php?page=jobs' . (in_array($back, ['open', 'Completed', 'Cancelled'], true) ? '&status=' . rawurlencode($back) : ''));
+            $back = post_str('return');
+            if ($back === 'job_view') {
+                redirect('index.php?page=job_view&id=' . $id);
+            }
+            if ($back === 'dashboard') {
+                redirect('index.php');
+            }
+            $filter = post_str('filter');
+            redirect('index.php?page=jobs' . (in_array($filter, ['open', 'unassigned', 'Completed', 'Cancelled'], true) ? '&status=' . rawurlencode($filter) : ''));
 
         // ------------------------------------------------------------- quotations and invoices
         case 'document_create':
@@ -239,11 +312,11 @@ try {
             }
             $new = v_new_password();
             set_password($pdo, (int)$me['user_id'], $new);
-            // set_password signs out every session; keep this one signed in.
+            // set_password logs out every session; keep this one logged in.
             $me = require_row($pdo, 'SELECT * FROM users WHERE user_id = ?', [$me['user_id']], 'Account not found.');
             sign_in($me);
             log_action($pdo, 'Password changed', 'user', (int)$me['user_id']);
-            flash('Your password has been changed. Any other devices have been signed out.');
+            flash('Your password has been changed. Any other devices have been logged out.');
             redirect('index.php?page=account');
 
         case 'recovery_regenerate':
@@ -294,18 +367,19 @@ try {
         case 'user_save':
             require_owner();
             $name = v_text('full_name', 'Full name', 120, true, 2);
-            $email = v_email('email', 'Email', true);
+            $email = v_staff_email($config, 'email_local');
+            $phone = v_phone('phone', 'Phone number');
             $password = v_password('password', 'Temporary password');
-            $role = v_enum('role', 'role', ['admin', 'owner']);
+            $role = v_enum('role', 'role', ['admin', 'plumber', 'owner']);
             $exists = $pdo->prepare('SELECT COUNT(*) FROM users WHERE LOWER(email) = ?');
             $exists->execute([$email]);
             if ((int)$exists->fetchColumn() > 0) {
-                fail('An account with that email address already exists.');
+                fail("{$email} is already used by another account.");
             }
-            $pdo->prepare('INSERT INTO users(full_name, email, password_hash, role) VALUES (?,?,?,?)')
-                ->execute([$name, $email, password_hash($password, PASSWORD_DEFAULT), $role]);
+            $pdo->prepare('INSERT INTO users(full_name, email, password_hash, role, phone) VALUES (?,?,?,?,?)')
+                ->execute([$name, $email, password_hash($password, PASSWORD_DEFAULT), $role, $phone]);
             log_action($pdo, 'Team account created', 'user', (int)$pdo->lastInsertId(), $role);
-            flash("Account created for {$name}. Ask them to change the temporary password in My account."
+            flash("{$name} can now log in as {$email}. Ask them to change the temporary password in My account."
                 . ($role === 'owner' ? ' They should also create a recovery code there.' : ''));
             redirect('index.php?page=users');
 
@@ -313,7 +387,7 @@ try {
             require_owner();
             $uid = v_id('user_id', 'account');
             $activate = post_str('active') === '1';
-            $target = require_row($pdo, 'SELECT * FROM users WHERE user_id = ?', [$uid], 'Account not found.');
+            $target = require_row($pdo, "SELECT * FROM users WHERE user_id = ? AND role <> 'customer'", [$uid], 'Account not found.');
             if ($uid === (int)current_user()['user_id']) {
                 fail('You cannot deactivate your own account.');
             }
@@ -323,20 +397,27 @@ try {
                     fail('The business must keep at least one active owner account.');
                 }
             }
+            $pdo->beginTransaction();
             // Bumping session_version signs the person out everywhere immediately.
             $pdo->prepare('UPDATE users SET is_active = ?, session_version = session_version + 1 WHERE user_id = ?')
                 ->execute([$activate ? 1 : 0, $uid]);
+            $moved = 0;
             if (!$activate) {
                 $pdo->prepare('DELETE FROM password_resets WHERE user_id = ?')->execute([$uid]);
+                if ($target['role'] === 'plumber') {
+                    $moved = reassign_open_jobs($pdo, $uid);
+                }
             }
             log_action($pdo, $activate ? 'Team account reactivated' : 'Team account deactivated', 'user', $uid);
-            flash($target['full_name'] . ($activate ? ' can sign in again.' : ' has been deactivated and signed out.'));
+            $pdo->commit();
+            flash($target['full_name'] . ($activate ? ' can log in again.' : ' has been deactivated and logged out.')
+                . ($moved ? " Their {$moved} open job(s) were reassigned." : ''));
             redirect('index.php?page=users');
 
         case 'reset_link':
             require_owner();
             $uid = v_id('user_id', 'account');
-            $target = require_row($pdo, 'SELECT * FROM users WHERE user_id = ? AND is_active = 1', [$uid],
+            $target = require_row($pdo, "SELECT * FROM users WHERE user_id = ? AND is_active = 1 AND role <> 'customer'", [$uid],
                 'Reset links can only be created for active accounts.');
             if ($uid === (int)current_user()['user_id']) {
                 fail('Change your own password in My account.');
@@ -346,6 +427,207 @@ try {
             show_once('One-time reset link for ' . $target['full_name'], app_url($config, 'index.php?page=reset&token=' . $token),
                 'Send this link to them privately. It works once and expires in 1 hour. Creating a new link cancels this one.');
             redirect('index.php?page=users');
+
+        // ------------------------------------------------------------- customer portal (office side)
+        case 'portal_invite':
+            $cid = v_id('customer_id', 'customer');
+            $c = require_row($pdo, 'SELECT * FROM customers WHERE customer_id = ?', [$cid], 'Customer not found.');
+            $u = $pdo->prepare("SELECT * FROM users WHERE customer_id = ? AND role = 'customer'");
+            $u->execute([$cid]);
+            $user = $u->fetch();
+            if (!$user) {
+                $email = strtolower(trim((string)$c['email']));
+                if ($email === '' || filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
+                    fail('Add a valid email address to this customer first. It becomes their login name.');
+                }
+                if (is_staff_email($config, $email)) {
+                    fail('Customer accounts cannot use a staff email address.');
+                }
+                $taken = $pdo->prepare('SELECT COUNT(*) FROM users WHERE LOWER(email) = ?');
+                $taken->execute([$email]);
+                if ((int)$taken->fetchColumn() > 0) {
+                    fail("{$email} is already used by another account.");
+                }
+                $pdo->prepare("INSERT INTO users(full_name, email, password_hash, role, phone, customer_id) VALUES (?,?,?,'customer',?,?)")
+                    ->execute([$c['customer_name'], $email, password_hash(bin2hex(random_bytes(24)), PASSWORD_DEFAULT), $c['phone'], $cid]);
+                $user = ['user_id' => (int)$pdo->lastInsertId(), 'is_active' => 1];
+                log_action($pdo, 'Customer portal account created', 'customer', $cid);
+            } elseif ((int)$user['is_active'] !== 1) {
+                fail('Portal access for this customer is switched off. Switch it on first.');
+            }
+            $token = create_reset_token($pdo, (int)$user['user_id'], (int)current_user()['user_id'], 7 * 86400);
+            log_action($pdo, 'Customer portal link created', 'customer', $cid);
+            show_once('Portal login link for ' . $c['customer_name'], app_url($config, 'index.php?page=reset&token=' . $token),
+                'Send this link to the customer privately (for example on WhatsApp). They use it once to choose a password. It expires in 7 days.');
+            redirect('index.php?page=customer_edit&id=' . $cid);
+
+        case 'portal_toggle':
+            $cid = v_id('customer_id', 'customer');
+            $activate = post_str('active') === '1';
+            $user = require_row($pdo, "SELECT * FROM users WHERE customer_id = ? AND role = 'customer'", [$cid], 'This customer has no portal account.');
+            $pdo->prepare('UPDATE users SET is_active = ?, session_version = session_version + 1 WHERE user_id = ?')
+                ->execute([$activate ? 1 : 0, $user['user_id']]);
+            if (!$activate) {
+                $pdo->prepare('DELETE FROM password_resets WHERE user_id = ?')->execute([$user['user_id']]);
+            }
+            log_action($pdo, $activate ? 'Customer portal access restored' : 'Customer portal access removed', 'customer', $cid);
+            flash($activate ? 'Portal access switched on.' : 'Portal access switched off. The customer has been logged out.');
+            redirect('index.php?page=customer_edit&id=' . $cid);
+
+        case 'submission_review':
+            $sid = v_id('submission_id', 'proof of payment');
+            $decision = v_enum('decision', 'decision', ['approve', 'reject']);
+            $pdo->beginTransaction();
+            $sub = require_row($pdo, "SELECT ps.*, i.invoice_number, i.total, i.status AS invoice_status FROM payment_submissions ps
+                    JOIN invoices i ON i.invoice_id = ps.invoice_id WHERE ps.submission_id = ? AND ps.status = 'Pending'",
+                [$sid], 'This proof of payment has already been reviewed.');
+            $me = (int)current_user()['user_id'];
+            if ($decision === 'reject') {
+                $note = v_text('review_note', 'Reason for rejecting', 255, true, 3);
+                $upd = $pdo->prepare("UPDATE payment_submissions SET status = 'Rejected', review_note = ?, reviewed_by = ?, reviewed_at = ?
+                    WHERE submission_id = ? AND status = 'Pending'");
+                $upd->execute([$note, $me, time(), $sid]);
+                if ($upd->rowCount() !== 1) {
+                    fail('This proof of payment has already been reviewed.');
+                }
+                log_action($pdo, 'Proof of payment rejected', 'invoice', (int)$sub['invoice_id'], $sub['invoice_number'] . ': ' . $note);
+                $pdo->commit();
+                flash("Proof for {$sub['invoice_number']} rejected. The customer can see your reason and send a new one.");
+                redirect('index.php?page=payments');
+            }
+            if ($sub['invoice_status'] === 'Cancelled') {
+                fail('This invoice has been cancelled.');
+            }
+            $amount = v_decimal_value(post_str('amount') !== '' ? post_str('amount') : (string)$sub['amount'], 'Amount', 0.01, 100000000, false);
+            $sum = $pdo->prepare('SELECT COALESCE(SUM(amount), 0) FROM payments WHERE invoice_id = ?');
+            $sum->execute([$sub['invoice_id']]);
+            $balanceCents = to_cents($sub['total']) - to_cents($sum->fetchColumn());
+            if (to_cents($amount) > $balanceCents) {
+                fail('The amount is more than the outstanding balance of ' . money(max(0, $balanceCents) / 100) . '.');
+            }
+            $storedProof = ['file' => copy_proof_file($config, (string)$sub['proof_file'])];
+            $pdo->prepare('INSERT INTO payments(invoice_id, recorded_by, amount, payment_date, payment_method, reference,
+                    proof_file, proof_mime, proof_name, notes) VALUES (?,?,?,?,?,?,?,?,?,?)')
+                ->execute([$sub['invoice_id'], $me, $amount, $sub['payment_date'], $sub['payment_method'], $sub['reference'],
+                    $storedProof['file'], $sub['proof_mime'], $sub['proof_name'], "Verified from customer proof #{$sid}"]);
+            $pid = (int)$pdo->lastInsertId();
+            $upd = $pdo->prepare("UPDATE payment_submissions SET status = 'Approved', payment_id = ?, reviewed_by = ?, reviewed_at = ?,
+                    review_note = ? WHERE submission_id = ? AND status = 'Pending'");
+            $upd->execute([$pid, $me, time(), $amount !== number_format((float)$sub['amount'], 2, '.', '') ? 'Verified amount: ' . money($amount) : null, $sid]);
+            if ($upd->rowCount() !== 1) {
+                fail('This proof of payment has already been reviewed.');
+            }
+            refresh_invoice_status($pdo, (int)$sub['invoice_id']);
+            log_action($pdo, 'Proof of payment approved', 'payment', $pid, $sub['invoice_number'] . ' ' . $amount);
+            $pdo->commit();
+            $storedProof = null;
+            flash('Payment of ' . money($amount) . " verified and recorded against {$sub['invoice_number']}.");
+            redirect('index.php?page=payments');
+
+        // ------------------------------------------------------------- job chat (everyone with access to the job)
+        case 'message_send':
+            $jobId = v_id('job_id', 'job');
+            $job = accessible_job($pdo, $jobId);
+            if (!$job) {
+                fail('Job not found.');
+            }
+            if ($job['status'] === 'Cancelled') {
+                fail('This job has been cancelled, so the chat is closed.');
+            }
+            if (rate_limited($pdo, 'msg|' . current_user()['user_id'], 20, 60)) {
+                fail('You are sending messages very quickly. Please wait a minute.');
+            }
+            $location = v_location();
+            $text = v_text('body', 'Message', MESSAGE_MAX_LENGTH, $location === null);
+            $mid = post_message($pdo, $jobId, $text, $location);
+            mark_messages_read($pdo, $jobId);
+            if (wants_json()) {
+                json_out(['ok' => true, 'id' => $mid]);
+            }
+            redirect('index.php?page=job_view&id=' . $jobId . '#chat');
+
+        // ------------------------------------------------------------- customer portal (customer side)
+        case 'request_create':
+            if (rate_limited($pdo, 'request|' . current_user()['user_id'], 10, 3600)) {
+                fail('You have sent a lot of requests in the last hour. Please call us if it is urgent.');
+            }
+            $service = v_enum('service_type', 'service', array_keys(SERVICE_TYPES));
+            $urgency = v_enum('urgency', 'urgency', URGENCY_LEVELS, 'Normal');
+            $description = v_text('description', 'Description of the problem', 2000, true, 5);
+            $address = v_text('job_address', 'Service address', 500, true, 5);
+            $preferred = v_date('scheduled_date', 'Preferred date');
+            if ($preferred !== null && $preferred < today()) {
+                fail('The preferred date cannot be in the past.');
+            }
+            $location = v_location();
+            $pdo->beginTransaction();
+            $ref = next_ref($pdo, 'jobs', 'job_reference', 'JOB');
+            $pdo->prepare("INSERT INTO jobs(customer_id, created_by, job_reference, source_channel, service_type, urgency, description,
+                    job_address, scheduled_date, status) VALUES (?,?,?,'Customer portal',?,?,?,?,?,'Pending')")
+                ->execute([my_customer_id(), current_user()['user_id'], $ref, $service, $urgency, $description, $address, $preferred]);
+            $jobId = (int)$pdo->lastInsertId();
+            post_system_message($pdo, $jobId, "Request {$ref} received: {$service} ({$urgency}).");
+            if ($location) {
+                post_message($pdo, $jobId, 'My location for this job.', $location);
+            }
+            assign_job($pdo, $jobId, pick_plumber($pdo));
+            log_action($pdo, 'Service request submitted', 'job', $jobId, $ref);
+            $pdo->commit();
+            flash("Thank you. Your request {$ref} has been received. You can chat with us and your plumber below.");
+            redirect('index.php?page=job_view&id=' . $jobId);
+
+        case 'submission_create':
+            $invoiceId = v_id('invoice_id', 'invoice');
+            $inv = require_row($pdo, "SELECT * FROM invoices WHERE invoice_id = ? AND customer_id = ? AND status NOT IN ('Cancelled', 'Draft')",
+                [$invoiceId, my_customer_id()], 'Invoice not found.');
+            $sum = $pdo->prepare('SELECT COALESCE(SUM(amount), 0) FROM payments WHERE invoice_id = ?');
+            $sum->execute([$invoiceId]);
+            $balanceCents = to_cents($inv['total']) - to_cents($sum->fetchColumn());
+            if ($balanceCents <= 0) {
+                fail('This invoice is already paid in full.');
+            }
+            if (!empty(pending_submissions($pdo, my_customer_id())[$invoiceId])) {
+                fail('You already sent proof of payment for this invoice. We will verify it shortly.');
+            }
+            $amount = v_decimal_value(post_str('amount'), 'Amount paid', 0.01, 100000000, false);
+            if (to_cents($amount) > $balanceCents) {
+                fail('The amount cannot be more than the balance due of ' . money($balanceCents / 100) . '.');
+            }
+            $date = v_date('payment_date', 'Payment date', true);
+            if ($date > today()) {
+                fail('Payment date cannot be in the future.');
+            }
+            $method = v_enum('payment_method', 'payment method', PAYMENT_METHODS, 'EFT');
+            $reference = v_text('reference', 'Payment reference', 100);
+            $notes = v_text('notes', 'Notes', 1000);
+            if (rate_limited($pdo, 'proof|' . current_user()['user_id'], 10, 3600)) {
+                fail('Too many uploads in the last hour. Please try again later.');
+            }
+            $storedProof = store_proof_upload($config, $_FILES['proof'] ?? null);
+            if (!$storedProof) {
+                fail('Attach your proof of payment (PDF, JPG or PNG, up to 5 MB).');
+            }
+            $pdo->prepare('INSERT INTO payment_submissions(invoice_id, customer_id, submitted_by, amount, payment_date, payment_method,
+                    reference, proof_file, proof_mime, proof_name, notes) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+                ->execute([$invoiceId, my_customer_id(), current_user()['user_id'], $amount, $date, $method, $reference,
+                    $storedProof['file'], $storedProof['mime'], $storedProof['name'], $notes]);
+            log_action($pdo, 'Proof of payment submitted', 'invoice', $invoiceId, $inv['invoice_number'] . ' ' . $amount);
+            $storedProof = null;
+            flash("Thank you. Your proof of payment for {$inv['invoice_number']} was sent. The invoice shows \"Awaiting verification\" until we confirm it.");
+            redirect('index.php?page=billing');
+
+        case 'profile_save':
+            $name = v_text('full_name', 'Full name', 120, true, 2);
+            $phone = v_phone('phone', 'Phone number', true);
+            $address = v_text('address', 'Address', 500, true, 5);
+            $pdo->beginTransaction();
+            $pdo->prepare('UPDATE customers SET customer_name = ?, phone = ?, address = ? WHERE customer_id = ?')
+                ->execute([$name, $phone, $address, my_customer_id()]);
+            $pdo->prepare('UPDATE users SET full_name = ?, phone = ? WHERE user_id = ?')->execute([$name, $phone, current_user()['user_id']]);
+            log_action($pdo, 'Customer updated their profile', 'customer', my_customer_id());
+            $pdo->commit();
+            flash('Your details have been saved.');
+            redirect('index.php?page=account');
 
         case 'backup_create':
             require_owner();
@@ -371,6 +653,9 @@ try {
     }
     delete_proof_file($config, $storedProof['file'] ?? null);
     $error = $ex->getMessage();
+    if (wants_json()) {
+        json_out(['ok' => false, 'error' => $error], 422);
+    }
 } catch (Throwable $ex) {
     if ($pdo->inTransaction()) {
         $pdo->rollBack();
@@ -378,6 +663,9 @@ try {
     delete_proof_file($config, $storedProof['file'] ?? null);
     error_log('Moroka action error (' . $action . '): ' . $ex);
     $error = 'Something went wrong and nothing was saved. Please check your entries and try again.';
+    if (wants_json()) {
+        json_out(['ok' => false, 'error' => $error], 500);
+    }
 }
 
 /** Reads and validates the line items of a quotation or invoice form. */

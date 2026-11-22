@@ -3,7 +3,7 @@ declare(strict_types=1);
 defined('APP_ROOT') || exit;
 
 /*
- * POST handlers for the pages that work without signing in:
+ * POST handlers for the pages that work without logging in:
  * login, setup (first owner account), forgot (owner recovery code) and reset (one-time link).
  * On success they redirect; on failure they set $error and the page is shown again.
  */
@@ -14,7 +14,7 @@ try {
         $password = is_string($_POST['password'] ?? null) ? $_POST['password'] : '';
         $keys = throttle_keys('login', $email);
         if (is_throttled($pdo, $keys)) {
-            fail('Too many failed sign-in attempts. Please wait 15 minutes and try again.');
+            fail('Too many failed login attempts. Please wait 15 minutes and try again.');
         }
         $user = check_credentials($pdo, $email, $password);
         if (!$user) {
@@ -29,7 +29,7 @@ try {
 
     if ($page === 'setup') {
         $name = v_text('full_name', 'Full name', 120, true, 2);
-        $email = v_email('email', 'Email address', true);
+        $email = v_staff_email($config, 'email_local');
         $password = v_new_password();
 
         $pdo->beginTransaction();
@@ -39,7 +39,7 @@ try {
         }
         if ((int)$pdo->query('SELECT COUNT(*) FROM users')->fetchColumn() > 0) {
             $pdo->rollBack();
-            flash('Setup has already been completed. Please sign in.', 'warning');
+            flash('Setup has already been completed. Please log in.', 'warning');
             redirect('index.php?page=login');
         }
         $pdo->prepare("INSERT INTO users(full_name, email, password_hash, role) VALUES (?,?,?,'owner')")
@@ -54,6 +54,42 @@ try {
         show_once('Your recovery code', $code,
             'Write this down and keep it somewhere safe. It is the only way to reset your password if you forget it. It will not be shown again.');
         redirect('index.php');
+    }
+
+    if ($page === 'register') {
+        if (rate_limited($pdo, 'register|' . client_ip(), 10, 3600)) {
+            fail('Too many sign-up attempts from this connection. Please try again in an hour.');
+        }
+        $name = v_text('full_name', 'Full name', 120, true, 2);
+        $email = v_email('email', 'Email address', true);
+        if (is_staff_email($config, (string)$email)) {
+            fail('Addresses ending in @' . staff_domain($config) . ' are for Moroka Plumbing staff. Please use your own email address.');
+        }
+        $phone = v_phone('phone', 'Phone number', true);
+        $address = v_text('address', 'Address', 500, true, 5);
+        $password = v_new_password();
+        if (post_str('consent') !== '1') {
+            fail('Please agree that we may use your details to provide our services.');
+        }
+        $exists = $pdo->prepare('SELECT COUNT(*) FROM users WHERE LOWER(email) = ?');
+        $exists->execute([$email]);
+        if ((int)$exists->fetchColumn() > 0) {
+            fail('An account with this email address already exists. Log in instead, or ask us for a reset link.');
+        }
+        $pdo->beginTransaction();
+        $pdo->prepare('INSERT INTO customers(customer_name, phone, email, address, notes) VALUES (?,?,?,?,?)')
+            ->execute([$name, $phone, $email, $address, 'Registered through the customer portal.']);
+        $customerId = (int)$pdo->lastInsertId();
+        $pdo->prepare("INSERT INTO users(full_name, email, password_hash, role, phone, customer_id) VALUES (?,?,?,'customer',?,?)")
+            ->execute([$name, $email, password_hash($password, PASSWORD_DEFAULT), $phone, $customerId]);
+        $userId = (int)$pdo->lastInsertId();
+        $pdo->prepare("INSERT INTO audit_logs(user_id, action, entity_type, entity_id) VALUES (?, 'Customer registered', 'customer', ?)")
+            ->execute([$userId, $customerId]);
+        $pdo->commit();
+        $_SESSION['login_email'] = $email;  // pre-fills the login form once
+        $_SESSION['just_registered'] = true; // login page shows only the login form until they log in
+        flash('Your account has been created, ' . explode(' ', $name)[0] . '. Please log in with your email address and password.');
+        redirect('index.php?page=login');
     }
 
     if ($page === 'forgot') {
@@ -77,7 +113,7 @@ try {
         $newCode = issue_recovery_code($pdo, (int)$user['user_id']);
         $pdo->prepare("INSERT INTO audit_logs(user_id, action, entity_type, entity_id) VALUES (?, 'Password reset with recovery code', 'user', ?)")
             ->execute([$user['user_id'], $user['user_id']]);
-        flash('Your password has been changed. Sign in with your new password.');
+        flash('Your password has been changed. Log in with your new password.');
         show_once('Your NEW recovery code', $newCode,
             'Your old recovery code no longer works. Write this new one down and keep it safe. It will not be shown again.');
         redirect('index.php?page=login');
@@ -96,7 +132,7 @@ try {
         if (current_user()) {
             sign_out();
         }
-        flash('Your new password is set. You can now sign in.');
+        flash('Your new password is set. You can now log in.');
         redirect('index.php?page=login');
     }
 } catch (ValidationError $ex) {

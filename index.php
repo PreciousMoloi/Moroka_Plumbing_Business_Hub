@@ -12,7 +12,7 @@ if (PHP_VERSION_ID < 80100) {
 /*
  * Moroka Plumbing Business Hub - front controller.
  * Every page is index.php?page=NAME. Public pages (login, register, setup, forgot, reset) work
- * without signing in; everything else requires a signed-in, active account with the right role.
+ * without logging in; everything else requires a signed-in, active account with the right role.
  */
 
 define('APP_ROOT', __DIR__);
@@ -24,12 +24,12 @@ verify_csrf();
 $page = is_string($_GET['page'] ?? null) ? $_GET['page'] : 'dashboard';
 $error = null;
 
-// ----------------------------------------------------------------------------- sign out (POST only)
+// ----------------------------------------------------------------------------- log out (POST only)
 if ($page === 'logout') {
     if ($_SERVER['REQUEST_METHOD'] === 'POST' && current_user()) {
         log_action($pdo, 'User logged out', 'user', (int)current_user()['user_id']);
         sign_out();
-        flash('You have been signed out.');
+        flash('You have been logged out.');
         redirect('index.php?page=login');
     }
     redirect('index.php');
@@ -118,13 +118,19 @@ if ($page === 'messages') {
     // JSON feed for the job chat: new messages after ?after=ID.
     $job = accessible_job($pdo, (int)($_GET['job'] ?? 0));
     if (!$job) {
-        json_out(['ok' => false, 'error' => 'Job not found.'], 404);
+        json_out(['ok' => false, 'reload' => true, 'user' => (int)current_user()['user_id'],
+            'error' => 'This chat is not available to the account that is logged in now. Refresh the page.'], 404);
     }
     $messages = job_messages($pdo, (int)$job['job_id'], max(0, (int)($_GET['after'] ?? 0)));
-    if ($messages) {
+    // Only count messages as read when the chat is actually on screen (seen=1), not in a background tab.
+    if (($_GET['seen'] ?? '') === '1') {
         mark_messages_read($pdo, (int)$job['job_id']);
     }
-    json_out(['ok' => true, 'status' => $job['status'], 'messages' => $messages]);
+    json_out(['ok' => true, 'user' => (int)current_user()['user_id'], 'status' => $job['status'], 'messages' => $messages]);
+}
+if ($page === 'unread') {
+    // JSON: unread chat messages for the logged-in user, so menus and dashboards update without reloading.
+    json_out(['ok' => true, 'total' => total_unread($pdo)]);
 }
 if ($page === 'backup_download') {
     require_owner();

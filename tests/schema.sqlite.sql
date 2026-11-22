@@ -2,18 +2,6 @@
 -- tests/run.php checks that every table and column here matches schema.sql.
 PRAGMA foreign_keys = ON;
 
-CREATE TABLE users (
-  user_id INTEGER PRIMARY KEY AUTOINCREMENT,
-  full_name VARCHAR(120) NOT NULL,
-  email VARCHAR(150) NOT NULL UNIQUE,
-  password_hash VARCHAR(255) NOT NULL,
-  role TEXT NOT NULL DEFAULT 'admin' CHECK (role IN ('owner','admin')),
-  is_active INTEGER NOT NULL DEFAULT 1,
-  session_version INTEGER NOT NULL DEFAULT 1,
-  recovery_hash VARCHAR(255) DEFAULT NULL,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-
 CREATE TABLE customers (
   customer_id INTEGER PRIMARY KEY AUTOINCREMENT,
   customer_name VARCHAR(150) NOT NULL,
@@ -24,17 +12,38 @@ CREATE TABLE customers (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE users (
+  user_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  full_name VARCHAR(120) NOT NULL,
+  email VARCHAR(150) NOT NULL UNIQUE,
+  password_hash VARCHAR(255) NOT NULL,
+  role TEXT NOT NULL DEFAULT 'admin' CHECK (role IN ('owner','admin','plumber','customer')),
+  phone VARCHAR(30) DEFAULT NULL,
+  customer_id INTEGER DEFAULT NULL REFERENCES customers(customer_id) ON DELETE SET NULL,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  session_version INTEGER NOT NULL DEFAULT 1,
+  recovery_hash VARCHAR(255) DEFAULT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE jobs (
   job_id INTEGER PRIMARY KEY AUTOINCREMENT,
   customer_id INTEGER NOT NULL REFERENCES customers(customer_id),
   created_by INTEGER NOT NULL REFERENCES users(user_id),
   job_reference VARCHAR(30) NOT NULL UNIQUE,
-  source_channel TEXT NOT NULL DEFAULT 'Other' CHECK (source_channel IN ('Phone call','WhatsApp','Other')),
+  source_channel TEXT NOT NULL DEFAULT 'Other' CHECK (source_channel IN ('Phone call','WhatsApp','Customer portal','Other')),
+  service_type VARCHAR(60) DEFAULT NULL,
+  urgency TEXT NOT NULL DEFAULT 'Normal' CHECK (urgency IN ('Normal','Urgent','Emergency')),
   description TEXT NOT NULL,
   job_address TEXT DEFAULT NULL,
   scheduled_date DATE DEFAULT NULL,
   status TEXT NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending','In Progress','Completed','Cancelled')),
   notes TEXT DEFAULT NULL,
+  assigned_to INTEGER DEFAULT NULL REFERENCES users(user_id) ON DELETE SET NULL,
+  assigned_at INTEGER DEFAULT NULL,
+  location_lat DECIMAL(9,6) DEFAULT NULL,
+  location_lng DECIMAL(9,6) DEFAULT NULL,
+  location_at INTEGER DEFAULT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -102,6 +111,47 @@ CREATE TABLE payments (
   proof_mime VARCHAR(50) DEFAULT NULL,
   proof_name VARCHAR(120) DEFAULT NULL,
   notes TEXT DEFAULT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE job_messages (
+  message_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id INTEGER NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+  sender_id INTEGER DEFAULT NULL REFERENCES users(user_id) ON DELETE SET NULL,
+  kind TEXT NOT NULL DEFAULT 'text' CHECK (kind IN ('text','location','system')),
+  body TEXT DEFAULT NULL,
+  latitude DECIMAL(9,6) DEFAULT NULL,
+  longitude DECIMAL(9,6) DEFAULT NULL,
+  accuracy_m INTEGER DEFAULT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_messages_job ON job_messages(job_id, message_id);
+
+CREATE TABLE job_message_reads (
+  job_id INTEGER NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+  last_read_id BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (job_id, user_id)
+);
+
+CREATE TABLE payment_submissions (
+  submission_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  invoice_id INTEGER NOT NULL REFERENCES invoices(invoice_id),
+  customer_id INTEGER NOT NULL REFERENCES customers(customer_id),
+  submitted_by INTEGER NOT NULL REFERENCES users(user_id),
+  amount DECIMAL(12,2) NOT NULL,
+  payment_date DATE NOT NULL,
+  payment_method TEXT NOT NULL DEFAULT 'EFT' CHECK (payment_method IN ('EFT','Cash','Card','Other')),
+  reference VARCHAR(100) DEFAULT NULL,
+  proof_file VARCHAR(255) NOT NULL,
+  proof_mime VARCHAR(50) DEFAULT NULL,
+  proof_name VARCHAR(120) DEFAULT NULL,
+  notes TEXT DEFAULT NULL,
+  status TEXT NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending','Approved','Rejected')),
+  review_note VARCHAR(255) DEFAULT NULL,
+  reviewed_by INTEGER DEFAULT NULL REFERENCES users(user_id) ON DELETE SET NULL,
+  reviewed_at INTEGER DEFAULT NULL,
+  payment_id INTEGER DEFAULT NULL REFERENCES payments(payment_id) ON DELETE SET NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 

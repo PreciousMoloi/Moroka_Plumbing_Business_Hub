@@ -1,36 +1,44 @@
 <?php
 defined('APP_ROOT') || exit;
-$rows = $pdo->query('SELECT user_id, full_name, email, role, is_active, created_at FROM users ORDER BY created_at, user_id')->fetchAll();
+$rows = $pdo->query("SELECT u.user_id, u.full_name, u.email, u.role, u.phone, u.is_active,
+    (SELECT COUNT(*) FROM jobs j WHERE j.assigned_to = u.user_id AND j.status IN ('Pending', 'In Progress')) AS open_jobs
+    FROM users u WHERE u.role <> 'customer' ORDER BY CASE u.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.full_name")->fetchAll();
 $myId = (int)current_user()['user_id'];
+$domain = staff_domain($config);
 ?>
 <div class="two-col">
   <section class="panel form-panel">
-    <h3>Add team account</h3>
+    <h3><?= icon('user-plus') ?>Add a team member</h3>
+    <p class="muted">Staff log in with a business address ending in <b>@<?= e($domain) ?></b>.</p>
     <form method="post">
       <?= csrf_field() ?>
       <input type="hidden" name="action" value="user_save">
-      <label>Full name<input name="full_name" value="<?= e(old('full_name')) ?>" required minlength="2" maxlength="120"></label>
-      <label>Email<input type="email" name="email" value="<?= e(old('email')) ?>" required maxlength="150"></label>
-      <label>Temporary password (10+ characters)<input type="password" name="password" minlength="10" maxlength="200" required autocomplete="new-password"></label>
+      <label>Full name<input name="full_name" value="<?= e(old('full_name')) ?>" required minlength="2" maxlength="120" data-email-source></label>
+      <label>Business email
+        <span class="input-group"><input name="email_local" value="<?= e(old('email_local')) ?>" required maxlength="64" placeholder="firstname.lastname" data-email-target autocomplete="off"><span>@<?= e($domain) ?></span></span>
+      </label>
       <label>Role
         <select name="role">
-          <option value="admin" <?= selected('admin', old('role', 'admin')) ?>>Administrative staff</option>
-          <option value="owner" <?= selected('owner', old('role')) ?>>Owner</option>
+          <option value="plumber" <?= selected('plumber', old('role', 'plumber')) ?>>Plumber (sees only their own jobs)</option>
+          <option value="admin" <?= selected('admin', old('role')) ?>>Office administrator</option>
+          <option value="owner" <?= selected('owner', old('role')) ?>>Owner (full access)</option>
         </select>
       </label>
-      <button class="btn primary full">Create account</button>
+      <label>Mobile number <span class="hint">(shown to customers on their jobs)</span><input type="tel" name="phone" value="<?= e(old('phone')) ?>" maxlength="30"></label>
+      <label>Temporary password <span class="hint">(10+ characters)</span><input type="password" name="password" minlength="10" maxlength="200" required autocomplete="new-password"></label>
+      <button class="btn primary full"><?= icon('user-plus') ?>Create account</button>
     </form>
   </section>
 
   <section class="panel">
-    <h3>Team members</h3>
-    <p class="muted">Deactivating an account signs that person out immediately and blocks sign-in. Their history is kept.</p>
+    <h3><?= icon('users') ?>Team members</h3>
+    <p class="muted">Deactivating a plumber signs them out at once and hands their open jobs to the other plumbers.</p>
     <div class="list-rows">
     <?php foreach ($rows as $r): $uid = (int)$r['user_id']; ?>
       <div class="list-row">
         <div>
           <b><?= e($r['full_name']) ?><?= $uid === $myId ? ' (you)' : '' ?></b>
-          <small><?= e($r['email']) ?> · <?= e($r['role'] === 'owner' ? 'Owner' : 'Administrative staff') ?></small>
+          <small><?= e($r['email']) ?> · <?= e(role_label($r['role'])) ?><?= $r['role'] === 'plumber' ? ' · ' . (int)$r['open_jobs'] . ' open job(s)' : '' ?></small>
           <?php if ($uid !== $myId): ?>
           <div class="row-actions">
             <form method="post" class="inline-form">
@@ -38,20 +46,20 @@ $myId = (int)current_user()['user_id'];
               <input type="hidden" name="action" value="user_toggle">
               <input type="hidden" name="user_id" value="<?= $uid ?>">
               <input type="hidden" name="active" value="<?= $r['is_active'] ? '0' : '1' ?>">
-              <button class="link-btn" data-confirm="<?= $r['is_active'] ? 'Deactivate ' . e($r['full_name']) . '? They will be signed out immediately.' : 'Reactivate ' . e($r['full_name']) . '?' ?>"><?= $r['is_active'] ? 'Deactivate' : 'Reactivate' ?></button>
+              <button class="link-btn" data-confirm="<?= $r['is_active'] ? 'Deactivate ' . e($r['full_name']) . '? They will be logged out immediately.' : 'Reactivate ' . e($r['full_name']) . '?' ?>"><?= icon('power') ?><?= $r['is_active'] ? 'Deactivate' : 'Reactivate' ?></button>
             </form>
             <?php if ($r['is_active']): ?>
             <form method="post" class="inline-form">
               <?= csrf_field() ?>
               <input type="hidden" name="action" value="reset_link">
               <input type="hidden" name="user_id" value="<?= $uid ?>">
-              <button class="link-btn">Create password reset link</button>
+              <button class="link-btn"><?= icon('key') ?>Create password reset link</button>
             </form>
             <?php endif; ?>
           </div>
           <?php endif; ?>
         </div>
-        <span class="badge <?= $r['is_active'] ? 'good' : 'bad' ?>"><?= $r['is_active'] ? 'Active' : 'Inactive' ?></span>
+        <?= status_badge($r['is_active'] ? 'Active' : 'Inactive') ?>
       </div>
     <?php endforeach; ?>
     </div>

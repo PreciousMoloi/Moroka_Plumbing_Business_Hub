@@ -2,7 +2,7 @@
 declare(strict_types=1);
 defined('APP_ROOT') || exit;
 
-const SESSION_IDLE_SECONDS = 7200;        // sign out after 2 hours without activity
+const SESSION_IDLE_SECONDS = 7200;        // log out after 2 hours without activity
 const THROTTLE_WINDOW = 900;              // 15 minutes
 const THROTTLE_MAX_PER_ACCOUNT = 5;       // failed attempts per email + IP address in the window
 const THROTTLE_MAX_PER_IP = 50;           // failed attempts per IP address in the window
@@ -20,7 +20,7 @@ function send_security_headers(): void
     header('X-Content-Type-Options: nosniff');
     header('X-Frame-Options: DENY');
     header('Referrer-Policy: same-origin');
-    header('Permissions-Policy: camera=(), microphone=(), geolocation=()');
+    header('Permissions-Policy: camera=(), microphone=(), geolocation=(self)'); // location is shared from the job chat
     header("Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; "
         . "font-src https://fonts.gstatic.com; img-src 'self' data:; object-src 'none'; base-uri 'self'; "
         . "form-action 'self'; frame-ancestors 'none'");
@@ -47,7 +47,7 @@ function start_secure_session(): void
     if (isset($_SESSION['last_seen']) && $now - (int)$_SESSION['last_seen'] > SESSION_IDLE_SECONDS) {
         $_SESSION = [];
         session_regenerate_id(true);
-        $_SESSION['flash'] = ['message' => 'You were signed out after 2 hours of inactivity.', 'type' => 'warning'];
+        $_SESSION['flash'] = ['message' => 'You were logged out after 2 hours of inactivity.', 'type' => 'warning'];
     }
     $_SESSION['last_seen'] = $now;
 }
@@ -76,29 +76,38 @@ function verify_csrf(): void
     }
     // When an upload is bigger than PHP's post_max_size, PHP throws the whole form away.
     if (empty($_POST) && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
+        if (wants_json()) {
+            json_out(['ok' => false, 'error' => 'The request was too large.'], 413);
+        }
         http_response_code(413);
         exit('The upload was too large. Proof of payment files must be 5 MB or smaller. Please go back and try again.');
     }
     $token = $_POST['csrf'] ?? '';
     if (!is_string($token) || !hash_equals($_SESSION['csrf'] ?? '', $token) || $token === '') {
+        if (wants_json()) {
+            json_out(['ok' => false, 'reload' => true, 'error' => 'This page is out of date. This usually happens when someone '
+                . 'logs in or out in another tab of the same browser. Refresh the page to continue.'], 419);
+        }
         http_response_code(419);
         exit('Your session expired. Please go back, refresh the page and try again.');
     }
 }
 
 // ---------------------------------------------------------------------------
-// Sign-in state. The user is re-checked against the database on every request, so a
+// Login state. The user is re-checked against the database on every request, so a
 // deactivated account or a changed password signs that person out everywhere at once.
 // ---------------------------------------------------------------------------
 
 function sign_in(array $u): void
 {
     session_regenerate_id(true);
+    unset($_SESSION['just_registered']);
     $_SESSION['user'] = [
         'user_id' => (int)$u['user_id'],
         'full_name' => $u['full_name'],
         'email' => $u['email'],
         'role' => $u['role'],
+        'customer_id' => isset($u['customer_id']) ? (int)$u['customer_id'] : 0,
         'session_version' => (int)$u['session_version'],
     ];
     $_SESSION['csrf'] = bin2hex(random_bytes(32));
@@ -114,20 +123,27 @@ function require_login(PDO $pdo): void
 {
     $user = current_user();
     if (!$user) {
+        if (wants_json()) {
+            json_out(['ok' => false, 'reload' => true, 'error' => 'You have been logged out. Refresh the page to log in again.'], 401);
+        }
         redirect('index.php?page=login');
     }
-    $s = $pdo->prepare('SELECT user_id, full_name, email, role, is_active, session_version FROM users WHERE user_id = ?');
+    $s = $pdo->prepare('SELECT user_id, full_name, email, role, customer_id, is_active, session_version FROM users WHERE user_id = ?');
     $s->execute([$user['user_id']]);
     $row = $s->fetch();
     if (!$row || (int)$row['is_active'] !== 1 || (int)$row['session_version'] !== (int)$user['session_version']) {
         sign_out();
-        flash('You have been signed out. Please sign in again.', 'warning');
+        if (wants_json()) {
+            json_out(['ok' => false, 'reload' => true, 'error' => 'You have been logged out. Refresh the page to log in again.'], 401);
+        }
+        flash('You have been logged out. Please log in again.', 'warning');
         redirect('index.php?page=login');
     }
     // Pick up name or role changes immediately.
     $_SESSION['user']['full_name'] = $row['full_name'];
     $_SESSION['user']['email'] = $row['email'];
     $_SESSION['user']['role'] = $row['role'];
+    $_SESSION['user']['customer_id'] = (int)($row['customer_id'] ?? 0);
 }
 
 function require_owner(): void
@@ -139,7 +155,7 @@ function require_owner(): void
 }
 
 // ---------------------------------------------------------------------------
-// Rate limiting for sign-in and account recovery
+// Rate limiting for login and account recovery
 // ---------------------------------------------------------------------------
 
 function client_ip(): string
@@ -239,12 +255,12 @@ function issue_recovery_code(PDO $pdo, int $userId): string
 }
 
 /** Creates a one-time reset link token. Only its SHA-256 hash is stored. */
-function create_reset_token(PDO $pdo, int $userId, int $createdBy): string
+function create_reset_token(PDO $pdo, int $userId, int $createdBy, int $seconds = RESET_LINK_SECONDS): string
 {
     $token = bin2hex(random_bytes(32));
     $pdo->prepare('DELETE FROM password_resets WHERE user_id = ?')->execute([$userId]);
     $pdo->prepare('INSERT INTO password_resets(user_id, token_hash, expires_at, created_by) VALUES (?,?,?,?)')
-        ->execute([$userId, hash('sha256', $token), time() + RESET_LINK_SECONDS, $createdBy]);
+        ->execute([$userId, hash('sha256', $token), time() + $seconds, $createdBy]);
     return $token;
 }
 

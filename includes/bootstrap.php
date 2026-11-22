@@ -10,6 +10,7 @@ require_once __DIR__ . '/validation.php';
 require_once __DIR__ . '/security.php';
 require_once __DIR__ . '/uploads.php';
 require_once __DIR__ . '/backup.php';
+require_once __DIR__ . '/portal.php';
 
 $configFile = getenv('MOROKA_CONFIG') ?: APP_ROOT . '/config.php';
 if (!is_file($configFile)) {
@@ -19,6 +20,7 @@ $config = app_config(require $configFile);
 date_default_timezone_set($config['timezone']);
 
 if (PHP_SAPI !== 'cli') {
+    ob_start(); // lets json_out() discard any stray output so the chat always receives clean JSON
     send_security_headers();
     if (!defined('APP_NO_SESSION')) {
         start_secure_session();

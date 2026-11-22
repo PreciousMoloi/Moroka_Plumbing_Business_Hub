@@ -4,7 +4,7 @@ $s = settings($pdo);
 $f = fn(string $k) => e(old($k, $s[$k] ?? ''));
 ?>
 <section class="panel form-panel">
-  <h3>Business identity and document defaults</h3>
+  <h3><?= icon('building') ?>Business identity and document defaults</h3>
   <p class="muted">These details appear on every new quotation and invoice. The prefixes set the numbering, e.g. prefix MP gives MP-<?= date('Y') ?>-0001.</p>
   <form method="post">
     <?= csrf_field() ?>
@@ -23,7 +23,7 @@ $f = fn(string $k) => e(old($k, $s[$k] ?? ''));
       <label>Quotation prefix<input name="quotation_prefix" value="<?= $f('quotation_prefix') ?>" required maxlength="12" pattern="[A-Za-z0-9]+(-[A-Za-z0-9]+)*"></label>
       <label>Invoice prefix<input name="invoice_prefix" value="<?= $f('invoice_prefix') ?>" required maxlength="12" pattern="[A-Za-z0-9]+(-[A-Za-z0-9]+)*"></label>
     </div>
-    <div class="alert warning mt">For the public demo, keep the placeholder bank and phone details unless the owner has agreed to show the real ones.</div>
-    <div class="form-actions"><button class="btn primary">Save business settings</button></div>
+    <div class="alert warning mt"><?= icon('info') ?>For the public demo, keep the placeholder bank and phone details unless the owner has agreed to show the real ones.</div>
+    <div class="form-actions"><button class="btn primary"><?= icon('check') ?>Save business settings</button></div>
   </form>
 </section>

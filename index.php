@@ -1,10 +1,18 @@
 <?php
 declare(strict_types=1);
 
+// This app needs PHP 8.1 or newer. Checked here, before any newer syntax is loaded,
+// so an old PHP shows a clear message instead of a parse error.
+if (PHP_VERSION_ID < 80100) {
+    http_response_code(500);
+    exit('Moroka Plumbing Business Hub needs PHP 8.1 or newer. This server is running PHP ' . PHP_VERSION
+        . '. In WampServer: left-click the tray icon > PHP > Version, and pick 8.1 or higher.');
+}
+
 /*
  * Moroka Plumbing Business Hub - front controller.
- * Every page is index.php?page=NAME. Public pages (login, setup, forgot, reset) work without
- * signing in; everything else requires a signed-in, active account.
+ * Every page is index.php?page=NAME. Public pages (login, register, setup, forgot, reset) work
+ * without signing in; everything else requires a signed-in, active account with the right role.
  */
 
 define('APP_ROOT', __DIR__);
@@ -30,6 +38,7 @@ if ($page === 'logout') {
 // ----------------------------------------------------------------------------- public pages
 $publicPages = [
     'login' => 'Welcome back',
+    'register' => 'Create your account',
     'setup' => 'Initial setup',
     'forgot' => 'Reset your password',
     'reset' => 'Choose a new password',
@@ -42,7 +51,7 @@ if (isset($publicPages[$page])) {
     if ($page === 'login' && !$hasUsers) {
         redirect('index.php?page=setup');
     }
-    if (in_array($page, ['login', 'setup', 'forgot'], true) && current_user()) {
+    if (in_array($page, ['login', 'register', 'setup', 'forgot'], true) && current_user()) {
         redirect('index.php');
     }
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -66,6 +75,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 if ($page === 'print') {
     $type = ($_GET['type'] ?? '') === 'quotation' ? 'quotation' : 'invoice';
     $id = (int)($_GET['id'] ?? 0);
+    if (role() === 'plumber') {
+        require_role(OFFICE_ROLES);
+    }
+    if (role() === 'customer') {
+        // Customers may only open their own quotations and invoices.
+        $own = $pdo->prepare('SELECT COUNT(*) FROM ' . ($type === 'quotation' ? 'quotations WHERE quotation_id' : 'invoices WHERE invoice_id')
+            . " = ? AND customer_id = ? AND status <> 'Draft'");
+        $own->execute([$id, my_customer_id()]);
+        if ((int)$own->fetchColumn() === 0) {
+            http_response_code(404);
+            exit('Document not found.');
+        }
+    }
     $html = document_html($pdo, $type, $id);
     if ($html === '') {
         http_response_code(404);
@@ -75,9 +97,34 @@ if ($page === 'print') {
     exit;
 }
 if ($page === 'proof') {
+    require_role(OFFICE_ROLES);
     $s = $pdo->prepare('SELECT proof_file, proof_name FROM payments WHERE payment_id = ?');
     $s->execute([(int)($_GET['id'] ?? 0)]);
     send_proof($config, $s->fetch() ?: []);
+}
+if ($page === 'submission_proof') {
+    require_role(['owner', 'admin', 'customer']);
+    $sql = 'SELECT proof_file, proof_name FROM payment_submissions WHERE submission_id = ?';
+    $params = [(int)($_GET['id'] ?? 0)];
+    if (role() === 'customer') {
+        $sql .= ' AND customer_id = ?';
+        $params[] = my_customer_id();
+    }
+    $s = $pdo->prepare($sql);
+    $s->execute($params);
+    send_proof($config, $s->fetch() ?: []);
+}
+if ($page === 'messages') {
+    // JSON feed for the job chat: new messages after ?after=ID.
+    $job = accessible_job($pdo, (int)($_GET['job'] ?? 0));
+    if (!$job) {
+        json_out(['ok' => false, 'error' => 'Job not found.'], 404);
+    }
+    $messages = job_messages($pdo, (int)$job['job_id'], max(0, (int)($_GET['after'] ?? 0)));
+    if ($messages) {
+        mark_messages_read($pdo, (int)$job['job_id']);
+    }
+    json_out(['ok' => true, 'status' => $job['status'], 'messages' => $messages]);
 }
 if ($page === 'backup_download') {
     require_owner();
@@ -95,45 +142,46 @@ if ($page === 'backup_download') {
     exit;
 }
 
+// page => [title, roles allowed, file in pages/]
+$office = OFFICE_ROLES;
 $pages = [
-    'dashboard' => 'Dashboard',
-    'customers' => 'Customers',
-    'customer_new' => 'Add customer',
-    'customer_edit' => 'Edit customer',
-    'jobs' => 'Jobs',
-    'job_new' => 'Create job',
-    'job_edit' => 'Edit job',
-    'quotations' => 'Quotations',
-    'quote_new' => 'New quotation',
-    'invoices' => 'Invoices',
-    'invoice_new' => 'New invoice',
-    'payments' => 'Payments',
-    'documents' => 'Document archive',
-    'account' => 'My account',
-    'users' => 'Team accounts',
-    'settings' => 'Business settings',
-    'backup' => 'Data backups',
-];
-$ownerPages = ['users', 'settings', 'backup'];
-$files = [
-    'customer_new' => 'customer_form', 'customer_edit' => 'customer_form',
-    'job_new' => 'job_form', 'job_edit' => 'job_form',
-    'quote_new' => 'document_form', 'invoice_new' => 'document_form',
+    'dashboard' => ['Dashboard', ALL_ROLES, match (role()) {
+        'customer' => 'dashboard_customer', 'plumber' => 'dashboard_plumber', default => 'dashboard'}],
+    'customers' => ['Customers', $office, 'customers'],
+    'customer_new' => ['Add customer', $office, 'customer_form'],
+    'customer_edit' => ['Edit customer', $office, 'customer_form'],
+    'jobs' => [role() === 'plumber' ? 'My jobs' : 'Jobs', STAFF_ROLES, 'jobs'],
+    'job_new' => ['Create job', $office, 'job_form'],
+    'job_edit' => ['Edit job', $office, 'job_form'],
+    'job_view' => ['Job details', ALL_ROLES, 'job_view'],
+    'quotations' => ['Quotations', $office, 'quotations'],
+    'quote_new' => ['New quotation', $office, 'document_form'],
+    'invoices' => ['Invoices', $office, 'invoices'],
+    'invoice_new' => ['New invoice', $office, 'document_form'],
+    'payments' => ['Payments', $office, 'payments'],
+    'documents' => ['Document archive', $office, 'documents'],
+    'requests' => ['My service requests', ['customer'], 'requests'],
+    'request_new' => ['Request a plumber', ['customer'], 'request_new'],
+    'billing' => ['Invoices & payments', ['customer'], 'billing'],
+    'pay' => ['Send proof of payment', ['customer'], 'pay'],
+    'account' => ['My account', ALL_ROLES, 'account'],
+    'users' => ['Team accounts', ['owner'], 'users'],
+    'settings' => ['Business settings', ['owner'], 'settings'],
+    'backup' => ['Data backups', ['owner'], 'backup'],
 ];
 
 if (!isset($pages[$page])) {
     http_response_code(404);
     page_header('Page not found', $page);
-    echo '<section class="panel"><h3>Page not found</h3><a href="index.php">Return to dashboard</a></section>';
+    echo '<section class="panel empty-state">' . icon('search') . '<h3>Page not found</h3><a class="btn secondary" href="index.php">Back to dashboard</a></section>';
     page_footer();
     exit;
 }
-if (in_array($page, $ownerPages, true)) {
-    require_owner();
-}
+[$title, $allowed, $file] = $pages[$page];
+require_role($allowed);
 
-page_header($pages[$page], $page);
-require __DIR__ . '/pages/' . ($files[$page] ?? $page) . '.php';
+page_header($title, $page);
+require __DIR__ . '/pages/' . $file . '.php';
 page_footer();
 
 // Automatic daily backup: if one is due, run it after the page has been sent.

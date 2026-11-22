@@ -1,6 +1,14 @@
 <?php
 declare(strict_types=1);
 
+// This app needs PHP 8.1 or newer. Checked here, before any newer syntax is loaded,
+// so an old PHP shows a clear message instead of a parse error.
+if (PHP_VERSION_ID < 80100) {
+    http_response_code(500);
+    exit('Moroka Plumbing Business Hub needs PHP 8.1 or newer. This server is running PHP ' . PHP_VERSION
+        . '. In WampServer: left-click the tray icon > PHP > Version, and pick 8.1 or higher.');
+}
+
 /*
  * Scheduled backup + restore test.
  *

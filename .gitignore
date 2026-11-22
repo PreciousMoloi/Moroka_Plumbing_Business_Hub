@@ -1,0 +1,8 @@
+/config.php
+/storage/*
+!/storage/.htaccess
+!/storage/proofs/.gitkeep
+!/storage/backups/.gitkeep
+*.sql.bak
+*.zip
+.DS_Store

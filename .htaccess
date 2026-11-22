@@ -1,0 +1,19 @@
+Options -Indexes
+DirectoryIndex index.php
+
+# Never serve configuration, SQL, backups, docs or dot-files directly.
+<FilesMatch "(^\.|^config\.php|\.(sql|zip|gz|md|example|log|bak)$)">
+  Require all denied
+</FilesMatch>
+
+# Code and data folders are not web pages (each also has its own deny-all .htaccess).
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteRule ^(includes|pages|bin|tests|storage)(/|$) - [F,L]
+</IfModule>
+
+# Uploads and backups can be large.
+<IfModule mod_php.c>
+  php_value upload_max_filesize 6M
+  php_value post_max_size 8M
+</IfModule>

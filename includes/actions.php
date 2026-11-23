@@ -31,6 +31,10 @@ const ACTION_ROLES = [
     'message_send' => ALL_ROLES,
     'account_password' => ALL_ROLES,
     'profile_save' => ['customer'],
+    'contact_save' => STAFF_ROLES,
+    'email_change' => ALL_ROLES,
+    'quote_request_create' => ['customer'],
+    'quote_request_decline' => OFFICE_ROLES,
     'request_create' => ['customer'],
     'submission_create' => ['customer'],
     'recovery_regenerate' => ['owner'],
@@ -176,6 +180,11 @@ try {
                 fail(($isQ ? 'Valid until' : 'Payment due') . ' date cannot be before the issue date.');
             }
             $notes = v_text('notes', 'Notes', 1000);
+            $quoteRequest = $isQ ? v_id('quote_request_id', 'quotation request', false) : null;
+            if ($quoteRequest) {
+                require_row($pdo, "SELECT request_id FROM quote_requests WHERE request_id = ? AND customer_id = ? AND status = 'New'",
+                    [$quoteRequest, $customer], 'That quotation request has already been answered or belongs to another customer.');
+            }
             $items = document_items_from_post();
             $totalCents = array_sum(array_column($items, 'cents'));
             if ($totalCents <= 0) {
@@ -210,6 +219,15 @@ try {
             $pdo->prepare('INSERT INTO documents(customer_id, job_id, document_type, document_reference, created_by) VALUES (?,?,?,?,?)')
                 ->execute([$customer, $job, $docType, $ref, current_user()['user_id']]);
             log_action($pdo, $docType . ' created', $type, $id, $ref);
+            if ($quoteRequest) {
+                $upd = $pdo->prepare("UPDATE quote_requests SET status = 'Quoted', quotation_id = ?, handled_by = ?, handled_at = ?
+                    WHERE request_id = ? AND status = 'New'");
+                $upd->execute([$id, current_user()['user_id'], time(), $quoteRequest]);
+                if ($upd->rowCount() !== 1) {
+                    fail('That quotation request has already been answered.');
+                }
+                log_action($pdo, 'Quotation request answered', 'quote_request', $quoteRequest, $ref);
+            }
             $pdo->commit();
             redirect('index.php?page=print&type=' . $type . '&id=' . $id);
 
@@ -615,6 +633,78 @@ try {
             $storedProof = null;
             flash("Thank you. Your proof of payment for {$inv['invoice_number']} was sent. The invoice shows \"Awaiting verification\" until we confirm it.");
             redirect('index.php?page=billing');
+
+        case 'quote_request_create':
+            if (rate_limited($pdo, 'quote|' . current_user()['user_id'], 10, 3600)) {
+                fail('You have sent a lot of quotation requests in the last hour. Please call us if it is urgent.');
+            }
+            $service = v_enum('service_type', 'service', array_keys(SERVICE_TYPES));
+            $description = v_text('description', 'Description of the work', 2000, true, 5);
+            $address = v_text('job_address', 'Address where the work is needed', 500, true, 5);
+            $preferred = v_date('preferred_date', 'Preferred date');
+            if ($preferred !== null && $preferred < today()) {
+                fail('The preferred date cannot be in the past.');
+            }
+            $pdo->prepare('INSERT INTO quote_requests(customer_id, submitted_by, service_type, description, job_address, preferred_date)
+                    VALUES (?,?,?,?,?,?)')
+                ->execute([my_customer_id(), current_user()['user_id'], $service, $description, $address, $preferred]);
+            log_action($pdo, 'Quotation requested', 'quote_request', (int)$pdo->lastInsertId(), $service);
+            flash('Thank you. Your quotation request has been sent to our office. Your quotation will appear here once it is ready.');
+            redirect('index.php?page=quote_request');
+
+        case 'quote_request_decline':
+            $rid = v_id('request_id', 'quotation request');
+            $note = v_text('office_note', 'Reason', 255, true, 3);
+            $upd = $pdo->prepare("UPDATE quote_requests SET status = 'Declined', office_note = ?, handled_by = ?, handled_at = ?
+                WHERE request_id = ? AND status = 'New'");
+            $upd->execute([$note, current_user()['user_id'], time(), $rid]);
+            if ($upd->rowCount() !== 1) {
+                fail('This quotation request has already been answered.');
+            }
+            log_action($pdo, 'Quotation request declined', 'quote_request', $rid, $note);
+            flash('Quotation request declined. The customer can see your reason.');
+            redirect('index.php?page=quote_requests');
+
+        // ------------------------------------------------------------- my account: contact details and email
+        case 'contact_save':
+            $phone = v_phone('phone', 'Phone number');
+            $pdo->prepare('UPDATE users SET phone = ? WHERE user_id = ?')->execute([$phone, current_user()['user_id']]);
+            log_action($pdo, 'Phone number changed', 'user', (int)current_user()['user_id']);
+            flash('Your phone number has been saved.');
+            redirect('index.php?page=account');
+
+        case 'email_change':
+            $me = require_row($pdo, 'SELECT * FROM users WHERE user_id = ?', [current_user()['user_id']], 'Account not found.');
+            $current = is_string($_POST['current_password'] ?? null) ? $_POST['current_password'] : '';
+            if ($me['role'] === 'customer') {
+                $email = (string)v_email('email', 'New email address', true);
+                if (is_staff_email($config, $email)) {
+                    fail('Addresses ending in @' . staff_domain($config) . ' are for Moroka Plumbing staff.');
+                }
+            } else {
+                $email = v_staff_email($config, 'email_local');
+            }
+            if (!password_verify($current, $me['password_hash'])) {
+                fail('Your current password is incorrect, so the email address was not changed.');
+            }
+            if ($email === strtolower((string)$me['email'])) {
+                fail('That is already your email address.');
+            }
+            $taken = $pdo->prepare('SELECT COUNT(*) FROM users WHERE LOWER(email) = ? AND user_id <> ?');
+            $taken->execute([$email, $me['user_id']]);
+            if ((int)$taken->fetchColumn() > 0) {
+                fail("{$email} is already used by another account.");
+            }
+            $pdo->beginTransaction();
+            $pdo->prepare('UPDATE users SET email = ? WHERE user_id = ?')->execute([$email, $me['user_id']]);
+            if ($me['role'] === 'customer') {
+                $pdo->prepare('UPDATE customers SET email = ? WHERE customer_id = ?')->execute([$email, my_customer_id()]);
+            }
+            log_action($pdo, 'Email address changed', 'user', (int)$me['user_id'], $me['email'] . ' -> ' . $email);
+            $pdo->commit();
+            $_SESSION['user']['email'] = $email;
+            flash("Your email address is now {$email}. Use it the next time you log in.");
+            redirect('index.php?page=account');
 
         case 'profile_save':
             $name = v_text('full_name', 'Full name', 120, true, 2);

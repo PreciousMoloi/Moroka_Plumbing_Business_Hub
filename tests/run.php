@@ -251,7 +251,7 @@ $parseCols = function (string $sql): array {
 };
 $mysqlCols = $parseCols((string)file_get_contents(APP_ROOT . '/schema.sql'));
 $sqliteCols = $parseCols((string)file_get_contents(__DIR__ . '/schema.sqlite.sql'));
-check(count($mysqlCols) === 18, 'schema.sql defines 18 tables', (string)count($mysqlCols));
+check(count($mysqlCols) === 19, 'schema.sql defines 19 tables', (string)count($mysqlCols));
 check($mysqlCols === $sqliteCols, 'every table and column is identical in both schemas',
     json_encode(array_diff_key($mysqlCols, $sqliteCols)) . json_encode(array_diff_key($sqliteCols, $mysqlCols)));
 check(!str_contains((string)file_get_contents(APP_ROOT . '/schema.sql'), '9340709333')
@@ -1136,6 +1136,105 @@ $r = $cust->post('index.php?page=account', ['action' => 'profile_save', 'full_na
 check(str_contains($r['body'], 'Your details have been saved') && one('SELECT phone FROM customers WHERE customer_id = ?', [$nomsaCid]) === '082 555 1111', 'customer updates their details');
 $r = $cust->post('index.php?page=account', ['action' => 'profile_save', 'full_name' => 'N', 'phone' => '082 555 1111', 'address' => '14 Pipe Street']);
 check(str_contains($r['body'], 'at least 2 characters'), 'profile is validated');
+
+
+section('Customer quotation requests go to the office, not plumbers');
+$jobsBeforeQ = (int)one('SELECT COUNT(*) FROM jobs');
+$r = $cust->get('index.php?page=quote_request');
+check($r['status'] === 200 && str_contains($r['body'], 'Request a quotation'), 'customer can open the quotation request page');
+$plumberQ = new Client($base);
+$plumberQ->get('index.php?page=login');
+$plumberQ->post('index.php?page=login', ['email' => 'thandi.nkosi@moroka.co.za', 'password' => 'Plumber2#2026']);
+check($plumberQ->get('index.php?page=quote_requests')['status'] === 403 && $plumberQ->get('index.php?page=quote_request')['status'] === 403, 'plumbers cannot see quotation requests');
+check($cust->get('index.php?page=quote_requests')['status'] === 403, 'customers cannot open the office queue');
+$qr = ['action' => 'quote_request_create', 'service_type' => 'Bathroom renovation', 'description' => 'Retile bathroom floor (6 m2) and replace shower mixer.',
+    'job_address' => '14 Pipe Street, Soweto', 'preferred_date' => ''];
+$r = $cust->post('index.php?page=quote_request', ['service_type' => 'Pool'] + $qr);
+check(str_contains($r['body'], 'Choose a valid service'), 'unknown service refused');
+$r = $cust->post('index.php?page=quote_request', ['preferred_date' => $yesterday] + $qr);
+check(str_contains($r['body'], 'cannot be in the past'), 'past preferred date refused');
+$r = $cust->post('index.php?page=quote_request', ['description' => 'abc'] + $qr);
+check(str_contains($r['body'], 'at least 5 characters') && str_contains($r['body'], 'value="Bathroom renovation" required checked'), 'short description refused, choices kept');
+$r = $cust->post('index.php?page=quote_request', $qr);
+check(str_contains($r['body'], 'sent to our office') && str_contains($r['body'], 'With our office'), 'customer sends a quotation request', snippet($r['body']));
+$qr1 = (int)one('SELECT MAX(request_id) FROM quote_requests');
+check(one('SELECT status FROM quote_requests WHERE request_id = ?', [$qr1]) === 'New' && (int)one('SELECT COUNT(*) FROM jobs') === $jobsBeforeQ,
+    'request is waiting for the office; no job or plumber assignment was created');
+$r = $owner->get('index.php');
+check(str_contains($r['body'], '1 quotation request(s)') && preg_match('/Quotation requests<\/span><em class="nav-count">1</', $r['body']) === 1, 'office is alerted automatically (dashboard + menu badge)');
+$adminQ = new Client($base);
+$adminQ->get('index.php?page=login');
+$adminQ->post('index.php?page=login', ['email' => 'ayanda.staff@moroka.co.za', 'password' => 'NewStaffPass#1']);
+$r = $adminQ->get('index.php?page=quote_requests');
+check($r['status'] === 200 && str_contains($r['body'], 'Retile bathroom floor'), 'office administrators see the request');
+$r = $owner->get('index.php?page=quote_new&request=' . $qr1);
+check(str_contains($r['body'], 'Answering <b>Nomsa M Customer</b>') && preg_match('/value="' . $nomsaCid . '" selected/', $r['body']) === 1
+    && str_contains($r['body'], 'name="quote_request_id" value="' . $qr1 . '"'), 'quotation form is pre-filled from the request');
+$qdoc = ['action' => 'document_create', 'doc_type' => 'quotation', 'customer_id' => $nomsaCid, 'job_id' => '', 'issue_date' => $today, 'valid_until' => '',
+    'item_description' => ['Bathroom floor tiling (6 m2)', 'Replace shower mixer'], 'item_qty' => ['6', '1'], 'item_price' => ['350', '900'], 'notes' => '', 'quote_request_id' => $qr1];
+$r = $owner->post('index.php?page=quote_new&request=' . $qr1, ['customer_id' => $c1] + $qdoc);
+check(str_contains($r['body'], 'belongs to another customer') && one('SELECT status FROM quote_requests WHERE request_id = ?', [$qr1]) === 'New',
+    "a request can't be answered with another customer's quotation");
+$r = $owner->post('index.php?page=quote_new&request=' . $qr1, $qdoc);
+$qq = (int)one('SELECT quotation_id FROM quote_requests WHERE request_id = ?', [$qr1]);
+check(str_contains($r['body'], 'R 3,000.00') && one('SELECT status FROM quote_requests WHERE request_id = ?', [$qr1]) === 'Quoted' && $qq > 0,
+    'office creates the quotation; request marked Quoted and linked', snippet($r['body']));
+$owner->get('index.php?page=quote_new&request=' . $qr1);
+$r = $owner->post('index.php?page=quote_new&request=' . $qr1, $qdoc);
+check(str_contains($r['body'], 'already been answered') && (int)one('SELECT COUNT(*) FROM quotations WHERE customer_id = ?', [$nomsaCid]) === 1, 'a request is answered only once');
+$r = $cust->get('index.php?page=quote_request');
+check(str_contains($r['body'], 'Quotation ready') && str_contains($r['body'], 'type=quotation&amp;id=' . $qq), 'customer sees "Quotation ready" with a link');
+check($cust->get('index.php?page=print&type=quotation&id=' . $qq)['status'] === 200, 'customer can open their quotation');
+$r = $other->get('index.php?page=quote_request');
+check(!str_contains($r['body'], 'Retile bathroom floor'), "other customers can't see Nomsa's requests");
+$cust->get('index.php?page=quote_request');
+$cust->post('index.php?page=quote_request', ['service_type' => 'Tiling', 'description' => 'Tile a swimming pool please'] + $qr);
+$qr2 = (int)one('SELECT MAX(request_id) FROM quote_requests');
+$owner->get('index.php?page=quote_requests');
+$r = $owner->post('index.php?page=quote_requests', ['action' => 'quote_request_decline', 'request_id' => $qr2, 'office_note' => '']);
+check(str_contains($r['body'], 'Reason is required'), 'declining needs a reason');
+$r = $owner->post('index.php?page=quote_requests', ['action' => 'quote_request_decline', 'request_id' => $qr2, 'office_note' => 'We do not tile swimming pools.']);
+check(str_contains($r['body'], 'declined') && one('SELECT status FROM quote_requests WHERE request_id = ?', [$qr2]) === 'Declined', 'office declines a request');
+$r = $owner->post('index.php?page=quote_requests', ['action' => 'quote_request_decline', 'request_id' => $qr2, 'office_note' => 'again']);
+check(str_contains($r['body'], 'already been answered'), 'a declined request cannot be declined twice');
+check(str_contains($cust->get('index.php?page=quote_request')['body'], 'We do not tile swimming pools.'), 'customer sees the reason');
+check($plumberQ->post('index.php', ['action' => 'quote_request_decline', 'request_id' => $qr2, 'office_note' => 'x'])['status'] === 403
+    && $cust->post('index.php', ['action' => 'quote_request_decline', 'request_id' => $qr2, 'office_note' => 'x'])['status'] === 403, 'only the office can decline');
+
+section('My account: email and phone number');
+$r = $cust->get('index.php?page=account');
+check(str_contains($r['body'], 'You log in with <b>nomsa@example.test</b>'), 'account page shows the login email');
+$em = ['action' => 'email_change', 'email' => 'nomsa.new@example.test', 'current_password' => 'Customer#2026'];
+$r = $cust->post('index.php?page=account', ['current_password' => 'wrong'] + $em);
+check(str_contains($r['body'], 'current password is incorrect') && (int)one("SELECT COUNT(*) FROM users WHERE email = 'nomsa.new@example.test'") === 0, 'email change needs the current password');
+$r = $cust->post('index.php?page=account', ['email' => 'not-an-email'] + $em);
+check(str_contains($r['body'], 'not a valid email'), 'invalid email refused');
+$r = $cust->post('index.php?page=account', ['email' => 'boss@moroka.co.za'] + $em);
+check(str_contains($r['body'], 'are for Moroka Plumbing staff'), 'customers cannot take a staff email');
+$r = $cust->post('index.php?page=account', ['email' => 'OTHER@example.test'] + $em);
+check(str_contains($r['body'], 'already used by another account'), "can't take another account's email (any letter case)");
+$r = $cust->post('index.php?page=account', $em);
+check(str_contains($r['body'], 'Your email address is now nomsa.new@example.test')
+    && one('SELECT email FROM customers WHERE customer_id = ?', [$nomsaCid]) === 'nomsa.new@example.test', 'customer changes email (account and customer record)');
+$chk = new Client($base);
+$chk->get('index.php?page=login');
+$r = $chk->post('index.php?page=login', ['email' => 'nomsa@example.test', 'password' => 'Customer#2026']);
+check(str_contains($r['body'], 'incorrect'), 'old email no longer logs in');
+$r = $chk->post('index.php?page=login', ['email' => 'nomsa.new@example.test', 'password' => 'Customer#2026']);
+check(str_contains($r['body'], 'Welcome, Nomsa'), 'new email logs in');
+$cust->post('index.php?page=account', ['email' => 'nomsa@example.test'] + $em);
+check(one("SELECT email FROM users WHERE user_id = (SELECT user_id FROM users WHERE customer_id = ?)", [$nomsaCid]) === 'nomsa@example.test', 'email changed back for later tests');
+$plumberQ->get('index.php?page=account');
+$r = $plumberQ->post('index.php?page=account', ['action' => 'email_change', 'email_local' => 'thandi@gmail.com', 'current_password' => 'Plumber2#2026']);
+check(str_contains($r['body'], 'must end with @moroka.co.za'), 'staff email must stay on the business domain');
+$r = $plumberQ->post('index.php?page=account', ['action' => 'email_change', 'email_local' => 'thandi.n', 'current_password' => 'Plumber2#2026']);
+check(str_contains($r['body'], 'thandi.n@moroka.co.za') && (int)one("SELECT COUNT(*) FROM users WHERE email = 'thandi.n@moroka.co.za'") === 1, 'plumber changes their business email');
+$plumberQ->post('index.php?page=account', ['action' => 'email_change', 'email_local' => 'thandi.nkosi', 'current_password' => 'Plumber2#2026']);
+$r = $plumberQ->post('index.php?page=account', ['action' => 'contact_save', 'phone' => 'call me']);
+check(str_contains($r['body'], 'may only contain digits'), 'invalid phone refused');
+$r = $plumberQ->post('index.php?page=account', ['action' => 'contact_save', 'phone' => '072 111 2222']);
+check(str_contains($r['body'], 'phone number has been saved') && one('SELECT phone FROM users WHERE user_id = ?', [$pl2]) === '072 111 2222', 'plumber changes their phone number');
+check($cust->post('index.php?page=account', ['action' => 'contact_save', 'phone' => '011 000 0000'])['status'] === 403, 'customers change phone through their profile form');
 
 section('Backups: manual, download, restore test, tamper detection');
 $owner->get('index.php?page=backup');

@@ -27,12 +27,16 @@ function status_badge(string $status): string
     $icon = match ($status) {
         'Paid', 'Completed', 'Accepted', 'Approved', 'Active' => 'check-circle',
         'Overdue', 'Rejected', 'Cancelled', 'Inactive' => 'alert',
-        'Awaiting verification', 'Pending' => 'clock',
+        'Awaiting verification', 'Pending', 'With our office' => 'clock',
+        'Quotation ready' => 'check-circle',
+        'Declined' => 'alert',
         'In Progress' => 'wrench',
         default => '',
     };
     $class = match ($status) {
-        'Awaiting verification' => 'info',
+        'Awaiting verification', 'With our office' => 'info',
+        'Quotation ready' => 'good',
+        'Declined' => 'bad',
         'Approved', 'Active' => 'good',
         'Inactive' => 'bad',
         default => badge_class($status),
@@ -55,6 +59,7 @@ function nav_counts(PDO $pdo): array
     $c = [];
     if (is_office()) {
         $c['payments'] = (int)$pdo->query("SELECT COUNT(*) FROM payment_submissions WHERE status = 'Pending'")->fetchColumn();
+        $c['quote_requests'] = (int)$pdo->query("SELECT COUNT(*) FROM quote_requests WHERE status = 'New'")->fetchColumn();
         $c['jobs'] = (int)$pdo->query("SELECT COUNT(*) FROM jobs WHERE assigned_to IS NULL AND status IN ('Pending', 'In Progress')")->fetchColumn();
     } elseif (role() === 'plumber') {
         $s = $pdo->prepare("SELECT COUNT(*) FROM jobs WHERE assigned_to = ? AND status IN ('Pending', 'In Progress')");
@@ -78,6 +83,7 @@ function nav_items(): array
         'customer' => [
             ['dashboard', 'home', 'Home', []],
             ['request_new', 'plus', 'Request a plumber', []],
+            ['quote_request', 'file-text', 'Request a quotation', []],
             ['requests', 'message', 'My requests', ['job_view']],
             ['billing', 'receipt', 'Invoices & payments', ['pay']],
             ['account', 'user', 'My account', []],
@@ -91,6 +97,7 @@ function nav_items(): array
             null, ['dashboard', 'dashboard', 'Dashboard', []],
             null, ['customers', 'users', 'Customers', ['customer_new', 'customer_edit']],
             ['jobs', 'wrench', 'Jobs', ['job_new', 'job_edit', 'job_view']],
+            ['quote_requests', 'bell', 'Quotation requests', []],
             ['quotations', 'file-text', 'Quotations', ['quote_new']],
             ['invoices', 'receipt', 'Invoices', ['invoice_new']],
             ['payments', 'wallet', 'Payments', []],

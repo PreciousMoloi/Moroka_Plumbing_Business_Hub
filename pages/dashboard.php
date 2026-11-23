@@ -10,6 +10,7 @@ $stats = [
     'overdue' => (int)$pdo->query("SELECT COUNT(*) FROM invoices WHERE status = 'Overdue'")->fetchColumn(),
     'paid_month' => (float)$paidMonth->fetchColumn(),
     'proofs' => (int)$pdo->query("SELECT COUNT(*) FROM payment_submissions WHERE status = 'Pending'")->fetchColumn(),
+    'quote_requests' => (int)$pdo->query("SELECT COUNT(*) FROM quote_requests WHERE status = 'New'")->fetchColumn(),
     'portal_requests' => (int)$pdo->query("SELECT COUNT(*) FROM jobs WHERE source_channel = 'Customer portal' AND status = 'Pending'")->fetchColumn(),
 ];
 $hour = (int)date('H');
@@ -34,11 +35,12 @@ $attention = $pdo->query("SELECT i.*, c.customer_name FROM invoices i JOIN custo
   </div>
 </section>
 
-<?php if ($stats['proofs'] || $stats['unassigned'] || $stats['portal_requests']): ?>
+<?php if ($stats['proofs'] || $stats['unassigned'] || $stats['portal_requests'] || $stats['quote_requests']): ?>
 <div class="alert info">
   <?= icon('bell') ?>
   <span>
     <?php if ($stats['proofs']): ?><a href="index.php?page=payments"><b><?= $stats['proofs'] ?> proof(s) of payment</b> waiting for verification</a>. <?php endif; ?>
+    <?php if ($stats['quote_requests']): ?><a href="index.php?page=quote_requests"><b><?= $stats['quote_requests'] ?> quotation request(s)</b> from customers</a>. <?php endif; ?>
     <?php if ($stats['portal_requests']): ?><a href="index.php?page=jobs&amp;status=open"><b><?= $stats['portal_requests'] ?> new online request(s)</b></a>. <?php endif; ?>
     <?php if ($stats['unassigned']): ?><a href="index.php?page=jobs&amp;status=unassigned"><b><?= $stats['unassigned'] ?> job(s)</b> without a plumber</a>.<?php endif; ?>
   </span>

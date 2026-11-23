@@ -155,6 +155,22 @@ CREATE TABLE payment_submissions (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE quote_requests (
+  request_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  customer_id INTEGER NOT NULL REFERENCES customers(customer_id),
+  submitted_by INTEGER NOT NULL REFERENCES users(user_id),
+  service_type VARCHAR(60) NOT NULL,
+  description TEXT NOT NULL,
+  job_address TEXT DEFAULT NULL,
+  preferred_date DATE DEFAULT NULL,
+  status TEXT NOT NULL DEFAULT 'New' CHECK (status IN ('New','Quoted','Declined')),
+  office_note VARCHAR(255) DEFAULT NULL,
+  quotation_id INTEGER DEFAULT NULL REFERENCES quotations(quotation_id) ON DELETE SET NULL,
+  handled_by INTEGER DEFAULT NULL REFERENCES users(user_id) ON DELETE SET NULL,
+  handled_at INTEGER DEFAULT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE documents (
   document_id INTEGER PRIMARY KEY AUTOINCREMENT,
   customer_id INTEGER NOT NULL REFERENCES customers(customer_id),

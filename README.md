@@ -5,13 +5,15 @@ A PHP/MySQL web app for a small plumbing business. Customer requests arrive by p
 ## Who uses it
 | Role | Logs in with | Can do |
 |---|---|---|
-| **Customer** | their own email (self-registration or an office invite link) | request a plumber, chat and share their location, view invoices and quotations, upload proof of payment |
+| **Customer** | their own email (self-registration or an office invite link) | request a plumber or a quotation, chat and share their location, view invoices and quotations, upload proof of payment, change their email, phone and password |
 | **Plumber** | `name@moroka.co.za` | see only the jobs assigned to them, update progress, chat with the customer, navigate to the shared location |
 | **Office administrator** | `name@moroka.co.za` | customers, jobs, quotes, invoices, payments, verifying proofs of payment, inviting customers |
 | **Owner** | `name@moroka.co.za` | everything, plus team accounts, business settings and backups |
 
 ## Features
 - **Customer portal**: sign up, request a plumber by service (burst pipes, burst geysers, blocked drains, leaking pipes, tiling, bathroom renovations), mark it normal, urgent or emergency, and track progress step by step
+- **Quotation requests**: customers describe the work they need; the request goes straight to the office queue (owner and office administrators only, never plumbers) with a menu badge and dashboard alert. The office answers with a quotation pre-filled from the request, or declines with a reason the customer can see
+- **My account** for everyone: change password, email address (staff stay on `@moroka.co.za`; the current password is required) and phone number
 - **Automatic allocation**: each new job goes to the active plumber with the fewest open jobs (ties go to whoever has waited longest); the office can reassign, and a deactivated plumber's open jobs are handed to the others
 - **Job chat**: customer, plumber and office in one thread per job, updating live every few seconds; customers and plumbers can share their current location (opens in Google Maps); unread counts in the menu
 - **Proof of payment from customers**: the invoice shows "Awaiting verification" until the office approves (records the payment, invoice becomes Paid / Partially Paid) or rejects it with a reason the customer can see
@@ -25,7 +27,7 @@ A PHP/MySQL web app for a small plumbing business. Customer requests arrive by p
 - Staff deactivation: signs the person out immediately and blocks login
 - Password recovery: owner recovery codes, and one-time reset links an owner creates for anyone
 - Automatic backups (database + proof files) with automatic restore testing
-- Automated test suite: 360 checks covering every feature, role separation, security and validation (`php tests/run.php`)
+- Automated test suite: 396 checks covering every feature, role separation, security and validation (`php tests/run.php`)
 
 ## Requirements
 - PHP 8.1+ with `pdo_mysql`, `zip`, `fileinfo`, `mbstring` (all standard on free hosts)
@@ -40,7 +42,7 @@ A PHP/MySQL web app for a small plumbing business. Customer requests arrive by p
 5. **Write down the recovery code shown after setup.** It is shown only once.
 6. In **Business settings**, check the contact and banking details. The defaults are placeholders: keep them for the public demo unless the owner agrees to show the real ones.
 
-Upgrading? Back up the database first, then import the upgrade files you need, in order: `upgrade_v1_to_v2.sql` (only if still on version 1), then `upgrade_v2_to_v3.sql`. Existing staff keep their current email addresses; new staff accounts must use `@moroka.co.za` (change the domain with `staff_email_domain` in `config.php`).
+Upgrading? Back up the database first, then import the upgrade files you need, in order: `upgrade_v1_to_v2.sql` (only if still on version 1), then `upgrade_v2_to_v3.sql`, then `upgrade_v3_to_v4.sql`. Existing staff keep their current email addresses; new staff accounts must use `@moroka.co.za` (change the domain with `staff_email_domain` in `config.php`).
 
 Location sharing works on `localhost` and on HTTPS sites (browsers block it on plain http).
 

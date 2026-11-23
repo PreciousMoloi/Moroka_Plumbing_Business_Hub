@@ -22,7 +22,10 @@ $firstName = explode(' ', current_user()['full_name'])[0];
     <h2>Welcome, <?= e($firstName) ?>.</h2>
     <p>Need a plumber? Send a request and we will assign one right away. You can chat with them and share your location.</p>
   </div>
-  <div class="actions-row"><a class="btn accent" href="index.php?page=request_new"><?= icon('plus') ?>Request a plumber</a></div>
+  <div class="actions-row">
+    <a class="btn secondary" href="index.php?page=quote_request"><?= icon('file-text') ?>Request a quotation</a>
+    <a class="btn accent" href="index.php?page=request_new"><?= icon('plus') ?>Request a plumber</a>
+  </div>
 </section>
 
 <div class="stats-grid">

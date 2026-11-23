@@ -18,9 +18,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && is_array($postedDescs)) {
         $lines[] = [is_string($d) ? $d : '', is_string($q) ? $q : '1', is_string($p) ? $p : '0'];
     }
 }
-if (!$lines) {
-    $lines = [['', '1', '0']];
+// Answering a customer's quotation request: pre-select the customer and describe the work.
+$fromRequest = null;
+$requestId = (int)($_POST['quote_request_id'] ?? ($_GET['request'] ?? 0));
+if ($isQ && $requestId > 0) {
+    $rq = $pdo->prepare("SELECT qr.*, c.customer_name FROM quote_requests qr JOIN customers c ON c.customer_id = qr.customer_id
+        WHERE qr.request_id = ? AND qr.status = 'New'");
+    $rq->execute([$requestId]);
+    $fromRequest = $rq->fetch() ?: null;
 }
+if (!$lines) {
+    $lines = [[$fromRequest ? (string)$fromRequest['service_type'] : '', '1', '0']];
+}
+$defaultCustomer = $fromRequest['customer_id'] ?? '';
+$defaultNotes = $fromRequest ? mb_strimwidth('Quotation for your request: ' . $fromRequest['description'], 0, 990, '…') : '';
 ?>
 <section class="panel form-panel">
   <h3><?= icon($isQ ? 'file-text' : 'receipt') ?><?= $isQ ? 'Quotation details' : 'Invoice details' ?></h3>
@@ -31,11 +42,15 @@ if (!$lines) {
     <?= csrf_field() ?>
     <input type="hidden" name="action" value="document_create">
     <input type="hidden" name="doc_type" value="<?= $isQ ? 'quotation' : 'invoice' ?>">
+    <?php if ($fromRequest): ?>
+      <input type="hidden" name="quote_request_id" value="<?= (int)$fromRequest['request_id'] ?>">
+      <div class="alert info"><?= icon('bell') ?><span>Answering <b><?= e($fromRequest['customer_name']) ?></b>'s request for <b><?= e($fromRequest['service_type']) ?></b>: <?= e(mb_strimwidth($fromRequest['description'], 0, 160, '…')) ?></span></div>
+    <?php endif; ?>
     <div class="form-grid">
       <label>Customer
         <select name="customer_id" required>
           <?php foreach ($customers as $c): ?>
-            <option value="<?= (int)$c['customer_id'] ?>" <?= selected($c['customer_id'], old('customer_id')) ?>><?= e($c['customer_name']) ?></option>
+            <option value="<?= (int)$c['customer_id'] ?>" <?= selected($c['customer_id'], old('customer_id', $defaultCustomer)) ?>><?= e($c['customer_name']) ?></option>
           <?php endforeach; ?>
         </select>
       </label>
@@ -66,7 +81,7 @@ if (!$lines) {
       <?php endforeach; ?>
     </div>
     <div class="total-preview">Estimated total <strong id="total-preview">R 0.00</strong></div>
-    <label>Notes<textarea name="notes" rows="2" maxlength="1000"><?= e(old('notes')) ?></textarea></label>
+    <label>Notes<textarea name="notes" rows="2" maxlength="1000"><?= e(old('notes', $defaultNotes)) ?></textarea></label>
     <div class="form-actions">
       <a class="btn secondary" href="index.php?page=<?= $isQ ? 'quotations' : 'invoices' ?>">Cancel</a>
       <button class="btn primary"><?= icon('check') ?>Generate <?= $isQ ? 'quotation' : 'invoice' ?></button>
